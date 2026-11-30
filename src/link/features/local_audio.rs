@@ -119,7 +119,12 @@ pub(super) async fn mpris_names(conn: &zbus::Connection) -> Vec<String> {
         .into_iter()
         .map(|n| n.to_string())
         // playerctld solo replica al reproductor activo: saldría duplicado.
-        .filter(|n| n.starts_with(MPRIS_PREFIX) && !n.ends_with(".playerctld"))
+        // Los del teléfono que publica kushare no se le devuelven (bucle).
+        .filter(|n| {
+            n.starts_with(MPRIS_PREFIX)
+                && !n.ends_with(".playerctld")
+                && !n.starts_with(crate::link::phone_mpris::BUS_PREFIX)
+        })
         .collect();
     names.sort();
     names

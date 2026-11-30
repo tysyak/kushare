@@ -175,6 +175,15 @@ GUI) conecta los perfiles Bluetooth de audio del teléfono. Si responde solo
 - El enlace tiene que conocer la dirección Bluetooth del teléfono: empareja
   kushare por Bluetooth al menos una vez.
 
+### La música del teléfono suena en el PC pero no aparece en `playerctl` ni en la barra
+
+kushare publica los reproductores del teléfono como MPRIS solo mientras su audio
+Bluetooth (A2DP) está conectado al PC **y** el enlace de kushare está conectado.
+Comprueba `kushare setting` (`phone-mpris` en `on`) y que el teléfono deje a
+kushare leer sus sesiones multimedia (acceso a notificaciones). Si además usas
+`mpris-proxy` de BlueZ, el reproductor sale dos veces: puedes apagar uno de los dos.
+Buscar dentro de la canción no se puede (`CanSeek` es falso).
+
 ### Elijo el PC como salida en el teléfono y se queda "conectando"
 
 El Bluetooth sí se conecta, pero el teléfono no acepta el **códec** que

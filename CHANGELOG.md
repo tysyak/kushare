@@ -6,6 +6,9 @@ Todos los cambios notables de kushare (cliente de escritorio). Formato basado en
 
 ## [Sin publicar]
 
+### Añadido
+- **Reproductores del teléfono en el escritorio (MPRIS)**: mientras la música del teléfono suena en el PC por Bluetooth (`kushare phone-audio … on`), cada reproductor del teléfono aparece como `org.mpris.MediaPlayer2.kushare.<App>_<id>` con título, artista, álbum, carátula y posición. Se controla como cualquier otro: teclas multimedia, `playerctl`, la barra o el widget del escritorio; las órdenes van al teléfono. Al desconectar el audio, o el teléfono, desaparece. Ajuste `phone-mpris` (activado por defecto; interruptor en Ajustes). Estos reproductores no se devuelven al teléfono como «reproductores del PC».
+
 ## [0.8.6] - 2026-11-25
 
 ### Cambiado

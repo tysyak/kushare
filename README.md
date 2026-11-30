@@ -153,7 +153,7 @@ kushare dial <dispositivo> <número>    # llama desde el teléfono (admite letra
 kushare phone-notifs <dispositivo> [--dismiss <key>]
 kushare clipboard [--copy N | --clear] # historial del portapapeles
 kushare pc-audio [--output X | --input X]   # salida y micrófono de este PC
-kushare setting [nombre on|off]        # clipboard-sync, clipboard-history, photo-prefetch, photo-notify, update-check, receive-confirm, hybrid, dynamic-lock
+kushare setting [nombre on|off]        # clipboard-sync, clipboard-history, photo-prefetch, photo-notify, update-check, receive-confirm, hybrid, dynamic-lock, hotspot-auto-antenna, phone-mpris
 kushare update [--download]            # ¿hay versión nueva? (descarga verificada con SHA-256)
 ```
 
@@ -182,6 +182,13 @@ escaneo. Sin Wi-Fi común (o con `kushare setting hybrid off`, o en el teléfono
 **Bloqueo dinámico** (`kushare setting dynamic-lock on`): si el teléfono se
 aleja y se pierde su Bluetooth ~30 s, el PC avisa (con *Cancelar*) y bloquea
 la sesión con `loginctl lock-session` (lo atienden hypridle, GNOME, KDE…).
+
+**Reproductores del teléfono en el escritorio** (`kushare setting phone-mpris`,
+activado): mientras la música del teléfono suena en el PC por Bluetooth
+(`kushare phone-audio <dispositivo> on`), sus reproductores aparecen como
+reproductores MPRIS más (`playerctl -l` → `kushare.TIDAL_…`), con carátula y
+posición, y se controlan con las teclas multimedia o la barra del escritorio.
+No hace falta `mpris-proxy` de BlueZ (si lo usas, verás el reproductor dos veces).
 
 ### Cómo funciona
 

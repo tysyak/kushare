@@ -303,6 +303,13 @@ impl App {
             ),
             self.switch_row(
                 c,
+                t("gui.settings.phone_mpris"),
+                Some(t("gui.settings.phone_mpris_detail")),
+                self.setting("phone-mpris"),
+                |on| Message::SetSetting("phone-mpris".into(), on),
+            ),
+            self.switch_row(
+                c,
                 t("gui.settings.prefetch"),
                 Some(t("gui.settings.prefetch_detail")),
                 self.setting("photo-prefetch"),

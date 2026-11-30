@@ -931,6 +931,9 @@ impl DaemonApi {
         if name == "clipboard-history" && !enabled {
             self.link.features.clipboard.history_disabled();
         }
+        if name == "phone-mpris" {
+            self.link.phone_mpris.refresh();
+        }
         Ok(())
     }
 

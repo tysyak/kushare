@@ -14,6 +14,7 @@ pub mod hotspot;
 #[allow(dead_code)]
 pub mod hotspot_shared;
 pub mod mic;
+pub mod phone_mpris;
 pub mod proximity;
 pub mod qr;
 pub mod qr_text;
@@ -103,6 +104,8 @@ pub struct LinkHandle {
     pub hotspot: Arc<hotspot::Hotspot>,
     /// «Compartir internet» por cable USB (VPN del teléfono + adb).
     pub usbnet: Arc<usbnet::UsbNet>,
+    /// Reproductores del teléfono como MPRIS del escritorio.
+    pub phone_mpris: Arc<phone_mpris::PhoneMpris>,
     receive_requests: mpsc::UnboundedSender<ReceiveRequest>,
 }
 
@@ -466,6 +469,13 @@ pub async fn start(opts: LinkOptions) -> anyhow::Result<LinkHandle> {
 
     let (events, _) = broadcast::channel(64);
     let (receive_requests, mut receive_rx) = mpsc::unbounded_channel();
+    let features = features::Features::start(
+        manager.clone(),
+        dirs.cache_dir(),
+        dirs.data_dir(),
+        Arc::new(settings::SettingsStore::open(dirs.config_dir())),
+    );
+    let phone_mpris = phone_mpris::PhoneMpris::start(manager.clone(), features.clone(), &events);
     let handle = LinkHandle {
         manager: manager.clone(),
         discovered: Arc::default(),
@@ -477,15 +487,11 @@ pub async fn start(opts: LinkOptions) -> anyhow::Result<LinkHandle> {
         scanning: Arc::default(),
         link_port: Arc::default(),
         advertiser: Arc::default(),
-        features: features::Features::start(
-            manager.clone(),
-            dirs.cache_dir(),
-            dirs.data_dir(),
-            Arc::new(settings::SettingsStore::open(dirs.config_dir())),
-        ),
+        features,
         updates: Arc::new(crate::update::Updates::open(dirs.cache_dir())),
         hotspot: hotspot::Hotspot::open(dirs.config_dir(), &opts.device_name),
         usbnet: usbnet::UsbNet::new(),
+        phone_mpris,
         receive_requests,
     };
 

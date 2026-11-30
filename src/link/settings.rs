@@ -32,6 +32,9 @@ pub struct Settings {
     /// punto de acceso, pasarse sola a otra antena de la misma red mientras
     /// la red esté encendida (si no, se pregunta).
     pub hotspot_auto_antenna: bool,
+    /// Publicar los reproductores del teléfono como reproductores MPRIS del
+    /// escritorio mientras su audio Bluetooth suena en el PC.
+    pub phone_mpris: bool,
 }
 
 impl Default for Settings {
@@ -46,6 +49,7 @@ impl Default for Settings {
             hybrid: true,
             dynamic_lock: false,
             hotspot_auto_antenna: true,
+            phone_mpris: true,
         }
     }
 }
@@ -61,6 +65,7 @@ pub const NAMES: &[&str] = &[
     "hybrid",
     "dynamic-lock",
     "hotspot-auto-antenna",
+    "phone-mpris",
 ];
 
 impl Settings {
@@ -75,6 +80,7 @@ impl Settings {
             "hybrid" => self.hybrid,
             "dynamic-lock" => self.dynamic_lock,
             "hotspot-auto-antenna" => self.hotspot_auto_antenna,
+            "phone-mpris" => self.phone_mpris,
             _ => return None,
         })
     }
@@ -90,6 +96,7 @@ impl Settings {
             "hybrid" => &mut self.hybrid,
             "dynamic-lock" => &mut self.dynamic_lock,
             "hotspot-auto-antenna" => &mut self.hotspot_auto_antenna,
+            "phone-mpris" => &mut self.phone_mpris,
             _ => return None,
         })
     }

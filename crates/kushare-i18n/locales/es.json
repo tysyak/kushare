@@ -212,6 +212,8 @@
       "hybrid_detail": "Control, llamadas y notificaciones por Bluetooth (bajo consumo); fotos, SMS y listas por Wi-Fi cuando el teléfono está en la misma red. Apagado: todo por Bluetooth.",
       "dynamic_lock": "Bloqueo dinámico",
       "dynamic_lock_detail": "Bloquea el PC si el teléfono se aleja (se pierde el Bluetooth unos 30 s). Avisa antes con «Cancelar».",
+      "phone_mpris": "Reproductores del teléfono en el escritorio",
+      "phone_mpris_detail": "Mientras la música del teléfono suena en el PC por Bluetooth, sus reproductores aparecen como uno más (MPRIS): teclas multimedia, playerctl, la barra del escritorio.",
       "nav": "Menú de pestañas",
       "nav_detail": "Dónde van las pestañas para cambiar de página.",
       "nav_left": "Izquierda",

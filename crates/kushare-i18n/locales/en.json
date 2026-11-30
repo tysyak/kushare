@@ -212,6 +212,8 @@
       "hybrid_detail": "Control, calls and notifications over Bluetooth (low power); photos, texts and lists over Wi-Fi when the phone is on the same network. Off: everything over Bluetooth.",
       "dynamic_lock": "Dynamic lock",
       "dynamic_lock_detail": "Locks this PC when the phone moves away (Bluetooth lost for about 30 s). It warns first with “Cancel”.",
+      "phone_mpris": "Phone players on the desktop",
+      "phone_mpris_detail": "While the phone’s music plays on this PC over Bluetooth, its players show up like any other (MPRIS): media keys, playerctl, the desktop bar.",
       "nav": "Tab menu",
       "nav_detail": "Where the tabs to switch pages go.",
       "nav_left": "Left",
