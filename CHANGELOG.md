@@ -6,6 +6,13 @@ Todos los cambios notables de kushare (cliente de escritorio). Formato basado en
 
 ## [Sin publicar]
 
+### Añadido
+- **Adaptador Bluetooth seleccionable** (el integrado y un dongle USB): `kushare bt-adapter [hciN|MAC|usb|auto]` y *Ajustes → Adaptador Bluetooth* en la GUI. Se guarda por MAC (ajuste `bt_adapter` de `daemon.toml`) y vale al momento para las conexiones nuevas; también lo usan el audio del teléfono, el BLE, `doctor` y la lista de vinculados de la GUI.
+- **Compartir internet con un adaptador Wi-Fi USB**: si hay uno libre que admita punto de acceso, la red va entera en él, en su propio canal (5 GHz si la radio puede; si hostapd falla ahí, 2,4 GHz), sin depender del canal de la Wi-Fi del PC ni cambiar de antena, y con canal ancho (80 MHz si la radio y los 4 canales del bloque lo permiten; si no 40 o 20); al apagarla vuelve a NetworkManager. Medido con un RTL8822BU: ~26 MiB/s entre el teléfono y el PC (9–11 a 20 MHz; la Wi-Fi integrada daba ~2,6). Se elige con `kushare hotspot adapter [interfaz|usb|auto]` o la lista *Adaptador Wi-Fi* de la tarjeta (automático = uno libre si lo hay). El estado dice qué adaptador lleva la red.
+
+### Corregido
+- **Compartir internet** con varias tarjetas Wi-Fi: la comprobación de canales «no IR» leía todas las radios a la vez y podía confundirlas; ahora mira solo la del adaptador.
+
 ## [0.8.7] - 2026-11-30
 
 ### Añadido

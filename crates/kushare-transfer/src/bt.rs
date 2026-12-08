@@ -43,6 +43,46 @@ use tokio::sync::{Mutex, mpsc, oneshot};
 use crate::rx::handle_connection;
 use crate::session::TransferSession;
 
+/// Adaptador elegido por el usuario (por su MAC, que no cambia; el nombre
+/// `hciN` depende del orden en que el kernel los encuentre). `None` = el
+/// predeterminado de bluer (`hci0`).
+static PREFERRED_ADAPTER: StdMutex<Option<Address>> = StdMutex::new(None);
+
+/// Fija el adaptador Bluetooth que usa kushare en este proceso (`None` =
+/// automático). Afecta a las conexiones que se abran a partir de ahora.
+pub fn set_preferred_adapter(address: Option<Address>) {
+    *PREFERRED_ADAPTER.lock().expect("mutex envenenado") = address;
+}
+
+pub fn preferred_adapter() -> Option<Address> {
+    *PREFERRED_ADAPTER.lock().expect("mutex envenenado")
+}
+
+/// El adaptador que usa kushare: el elegido con [`set_preferred_adapter`]
+/// si está conectado; si no (o si no se eligió ninguno), el predeterminado.
+pub async fn adapter(session: &Session) -> bluer::Result<bluer::Adapter> {
+    if let Some(wanted) = preferred_adapter() {
+        if let Some(adapter) = adapter_by_address(session, wanted).await {
+            return Ok(adapter);
+        }
+        tracing::warn!(%wanted, "el adaptador Bluetooth elegido no está conectado: se usa el predeterminado");
+    }
+    session.default_adapter().await
+}
+
+/// El adaptador con esa dirección, si está conectado.
+pub async fn adapter_by_address(session: &Session, address: Address) -> Option<bluer::Adapter> {
+    for name in session.adapter_names().await.ok()? {
+        let Ok(adapter) = session.adapter(&name) else {
+            continue;
+        };
+        if adapter.address().await.ok() == Some(address) {
+            return Some(adapter);
+        }
+    }
+    None
+}
+
 /// UUID propio de kushare para su servicio RFCOMM de transferencia de
 /// archivos. No es un UUID estándar de ningún perfil Bluetooth existente
 /// (SPP, HFP, ...); se generó una vez al azar para no chocar con otros
@@ -280,7 +320,7 @@ impl BtService {
                 // Solo de dispositivos vinculados con este PC (el agente de
                 // kushare acepta cualquier conexión RFCOMM).
                 let paired = async {
-                    let adapter = session.default_adapter().await.ok()?;
+                    let adapter = adapter(&session).await.ok()?;
                     adapter.device(device).ok()?.is_paired().await.ok()
                 }
                 .await
@@ -342,7 +382,7 @@ impl BtService {
         device_addr: Address,
         rx: oneshot::Receiver<Stream>,
     ) -> anyhow::Result<Stream> {
-        let adapter = self.session.default_adapter().await?;
+        let adapter = adapter(&self.session).await?;
         let device = adapter.device(device_addr)?;
         let uuid = self.uuid;
         let mut connect_task = tokio::spawn(async move { device.connect_profile(&uuid).await });

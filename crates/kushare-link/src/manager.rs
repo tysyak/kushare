@@ -296,6 +296,9 @@ struct Inner {
     events: mpsc::UnboundedSender<LinkEvent>,
     next_conn_id: AtomicU64,
     reconnect_wake: Notify,
+    /// Dirección Bluetooth propia que se anuncia en el `Hello` (empieza con
+    /// la de `LocalDevice`; ver `set_bt_address`).
+    bt_address: Mutex<Option<String>>,
     /// Puerto TCP del enlace en este dispositivo (0 = desconocido), que se
     /// anuncia en el `Hello` (ver `set_tcp_port`).
     tcp_port: std::sync::atomic::AtomicU16,
@@ -392,6 +395,7 @@ impl LinkManager {
         let manager = Self {
             inner: Arc::new(Inner {
                 identity,
+                bt_address: Mutex::new(local.bt_address.clone()),
                 local,
                 config,
                 store: Mutex::new(store),
@@ -421,6 +425,13 @@ impl LinkManager {
     /// escanear la red.
     pub fn set_tcp_port(&self, port: u16) {
         self.inner.tcp_port.store(port, Ordering::Relaxed);
+    }
+
+    /// Cambia la dirección Bluetooth propia que se anuncia en el `Hello`
+    /// (p. ej. al elegir otro adaptador): los peers la aprenden en la
+    /// siguiente conexión.
+    pub fn set_bt_address(&self, address: Option<String>) {
+        *self.inner.bt_address.lock().expect("mutex envenenado") = address;
     }
 
     /// Reintentar ya la reconexión con los peers desconectados (p. ej. la
@@ -527,6 +538,13 @@ impl LinkManager {
 
         // 1. Hello
         let local = &self.inner.local;
+        let bt_address = self
+            .inner
+            .bt_address
+            .lock()
+            .expect("mutex envenenado")
+            .clone()
+            .unwrap_or_default();
         writer
             .send(&frame(Kind::Hello(pb::Hello {
                 protocol_version: PROTOCOL_VERSION,
@@ -535,7 +553,7 @@ impl LinkManager {
                 public_key: self.inner.identity.public_key().to_vec(),
                 device_kind: local.kind.clone(),
                 capabilities: local.capabilities.clone(),
-                bt_address: local.bt_address.clone().unwrap_or_default(),
+                bt_address,
                 tcp_port: u32::from(self.inner.tcp_port.load(Ordering::Relaxed)),
             })))
             .await?;

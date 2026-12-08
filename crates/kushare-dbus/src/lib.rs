@@ -113,6 +113,13 @@ pub type HotspotRow = (
 /// bytes desde el teléfono, último error).
 pub type UsbNetRow = (bool, bool, u64, u64, String);
 
+/// Un adaptador (Bluetooth o Wi-Fi): (id = MAC, nombre del sistema `hci1` /
+/// `wlp0s20f0u5`, nombre legible, lo usa kushare ahora, sirve (encendido /
+/// admite punto de acceso), detalle).
+pub type AdapterRow = (String, String, String, bool, bool, String);
+/// (elegido: MAC o vacío = automático, adaptadores).
+pub type AdaptersReply = (String, Vec<AdapterRow>);
+
 /// Código QR leído: (texto, formato, fecha en ms, tipo
 /// "url"|"wifi"|"phone"|"email"|"contact"|"text", teléfono).
 pub type QrRow = (String, String, i64, String, String);
@@ -214,6 +221,16 @@ pub trait Daemon {
     /// Nombre de la red (vacío = el de por defecto) y clave WPA2 (8–63).
     fn hotspot_set_config(&self, ssid: &str, password: &str) -> zbus::Result<()>;
     fn hotspot_random_password(&self) -> zbus::Result<String>;
+    /// Adaptadores Wi-Fi para la red compartida.
+    fn wifi_adapters(&self) -> zbus::Result<AdaptersReply>;
+    /// Elige el adaptador Wi-Fi (`auto`, MAC, interfaz o parte del nombre);
+    /// devuelve su nombre legible («automático» si `auto`).
+    fn set_wifi_adapter(&self, spec: &str) -> zbus::Result<String>;
+    /// Adaptadores Bluetooth del PC.
+    fn bt_adapters(&self) -> zbus::Result<AdaptersReply>;
+    /// Elige el adaptador Bluetooth (`auto`, MAC, `hciN` o parte del
+    /// nombre); devuelve su nombre legible.
+    fn set_bt_adapter(&self, spec: &str) -> zbus::Result<String>;
     /// Texto del QR para conectarse (`WIFI:T:WPA;S:…;P:…;;`).
     fn hotspot_qr(&self) -> zbus::Result<String>;
     /// Manda la red al teléfono para que ofrezca conectarse.

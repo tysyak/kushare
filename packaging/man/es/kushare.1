@@ -255,6 +255,15 @@ encenderla.
 .BI "hotspot send " DISPOSITIVO
 Manda la red al teléfono por el enlace: pregunta si conectarse, sin escanear.
 .TP
+.BR "hotspot adapter" " [\fIADAPTADOR\fR | " auto ]
+Adaptador Wi-Fi de la red; sin argumento los lista (▶ el que se usará).
+Se elige por su MAC, interfaz o parte del nombre
+.RB ( usb ).
+Un adaptador libre (p. ej. un dongle USB) lleva la red entera, en su propio
+canal (5 GHz si puede), sin tocar la Wi-Fi del PC; en
+.B auto
+se usa uno libre si lo hay.
+.TP
 .BR "usb\-internet on " \fIDISPOSITIVO\fR " | " off " | " status
 Comparte el internet del PC por el cable USB (avanzado). El teléfono abre una
 VPN (la primera vez pide permiso) y manda su tráfico por
@@ -264,6 +273,14 @@ al PC, que lo saca por un túnel
 creado por NetworkManager (NAT y DNS, sin root). Necesita la depuración USB
 activada y el PC autorizado.
 .SS El PC
+.TP
+.BR bt\-adapter " [\fIADAPTADOR\fR | " auto ]
+Adaptador Bluetooth que usa kushare si hay varios (el integrado y un dongle
+USB); sin argumento los lista. Se elige por su MAC,
+.B hciN
+o parte del nombre
+.RB ( usb ).
+El teléfono tiene que estar vinculado por Bluetooth con ese adaptador.
 .TP
 .BR clipboard " [" \-\-clear "] [" \-\-copy " \fIN\fR]"
 Historial del portapapeles compartido.

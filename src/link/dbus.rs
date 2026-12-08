@@ -488,6 +488,71 @@ impl DaemonApi {
         super::hotspot_shared::random_password(12)
     }
 
+    async fn wifi_adapters(&self) -> kushare_dbus::AdaptersReply {
+        let planned = self.link.hotspot.planned_iface().await;
+        let rows = super::hotspot::wifi_adapters()
+            .await
+            .into_iter()
+            .map(|a| {
+                let detail = if !a.ap {
+                    "no admite punto de acceso"
+                } else if a.connected {
+                    "Wi-Fi del PC: la red va en su mismo canal"
+                } else {
+                    "libre: la red va entera en él"
+                };
+                let in_use = a.iface.is_some() && a.iface == planned;
+                (
+                    a.mac,
+                    a.iface.unwrap_or_default(),
+                    a.label,
+                    in_use,
+                    a.ap,
+                    detail.to_string(),
+                )
+            })
+            .collect();
+        (self.link.hotspot.adapter(), rows)
+    }
+
+    async fn set_wifi_adapter(&self, spec: &str) -> fdo::Result<String> {
+        let chosen = self
+            .link
+            .hotspot
+            .set_adapter(spec)
+            .await
+            .map_err(|e| fdo::Error::InvalidArgs(e.to_string()))?;
+        Ok(chosen.map_or_else(|| "automático".into(), |a| a.label))
+    }
+
+    async fn bt_adapters(&self) -> kushare_dbus::AdaptersReply {
+        let rows = super::bt_adapter::list()
+            .await
+            .into_iter()
+            .map(|a| {
+                let detail = if a.powered { "" } else { "apagado" };
+                (
+                    a.address,
+                    a.name,
+                    a.label,
+                    a.in_use,
+                    a.powered,
+                    detail.to_string(),
+                )
+            })
+            .collect();
+        (self.link.features.settings.get().bt_adapter, rows)
+    }
+
+    async fn set_bt_adapter(&self, spec: &str) -> fdo::Result<String> {
+        let chosen = self
+            .link
+            .set_bt_adapter(spec)
+            .await
+            .map_err(|e| fdo::Error::InvalidArgs(e.to_string()))?;
+        Ok(chosen.map_or_else(|| "automático".into(), |a| a.label))
+    }
+
     /// Texto del QR (`WIFI:T:WPA;S:…;P:…;;`).
     fn hotspot_qr(&self) -> String {
         self.link.hotspot.qr()

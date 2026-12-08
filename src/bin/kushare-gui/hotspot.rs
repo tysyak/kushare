@@ -4,8 +4,55 @@
 //! para mandarla al teléfono por el enlace, sin escanear.
 
 use super::*;
-use iced::widget::{column, qr_code, text_input};
-use kushare_dbus::{HotspotRow, UsbNetRow};
+use iced::widget::{column, pick_list, qr_code, text_input};
+use kushare_dbus::{AdaptersReply, HotspotRow, UsbNetRow};
+
+/// Opción de un selector de adaptador (`id` vacío = automático).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdapterChoice {
+    pub id: String,
+    pub label: String,
+}
+
+impl std::fmt::Display for AdapterChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.label)
+    }
+}
+
+/// Opciones («Automático (…)» + cada adaptador) y la elegida.
+fn adapter_choices(reply: &AdaptersReply) -> (Vec<AdapterChoice>, Option<AdapterChoice>) {
+    let (chosen, rows) = reply;
+    let in_use = rows
+        .iter()
+        .find(|r| r.3)
+        .map(|r| r.2.clone())
+        .unwrap_or_default();
+    let mut options = vec![AdapterChoice {
+        id: String::new(),
+        label: if in_use.is_empty() {
+            t("gui.adapter.auto").to_string()
+        } else {
+            tf("gui.adapter.auto_with", &[("adapter", &in_use)])
+        },
+    }];
+    options.extend(
+        rows.iter()
+            .map(|(id, name, label, _, ok, _)| AdapterChoice {
+                id: id.clone(),
+                label: if *ok {
+                    format!("{label} · {name}")
+                } else {
+                    format!("{label} · {name} ✗")
+                },
+            }),
+    );
+    let selected = options
+        .iter()
+        .find(|o| o.id.eq_ignore_ascii_case(chosen))
+        .cloned();
+    (options, selected)
+}
 
 #[derive(Debug, Default)]
 pub struct HotspotState {
@@ -24,6 +71,9 @@ pub struct HotspotState {
     /// Internet por cable USB.
     pub usb: UsbNetRow,
     pub usb_starting: bool,
+    /// Adaptadores Wi-Fi (para la red) y Bluetooth (para el enlace).
+    pub wifi_adapters: AdaptersReply,
+    pub bt_adapters: AdaptersReply,
 }
 
 #[derive(Debug, Clone)]
@@ -43,6 +93,11 @@ pub enum Msg {
     SwitchAntenna,
     UsbLoaded(UsbNetRow),
     UsbToggle(bool),
+    AdaptersLoaded(AdaptersReply, AdaptersReply),
+    /// Elegir adaptador (id = MAC; vacío = automático).
+    PickWifi(String),
+    PickBt(String),
+    Picked(Result<String, String>),
 }
 
 impl App {
@@ -55,11 +110,46 @@ impl App {
         match msg {
             Msg::Load => Task::batch([
                 load(d.clone()),
+                load_adapters(d.clone()),
                 Task::perform(
                     async move { d.usbnet_status().await.unwrap_or_default() },
                     |r| Message::Hotspot(Msg::UsbLoaded(r)),
                 ),
             ]),
+            Msg::AdaptersLoaded(wifi, bt) => {
+                s.wifi_adapters = wifi;
+                s.bt_adapters = bt;
+                Task::none()
+            }
+            Msg::PickWifi(id) => {
+                let spec = if id.is_empty() {
+                    "auto".to_string()
+                } else {
+                    id
+                };
+                Task::perform(
+                    async move { d.set_wifi_adapter(&spec).await.map_err(err_text) },
+                    |r| Message::Hotspot(Msg::Picked(r)),
+                )
+            }
+            Msg::PickBt(id) => {
+                let spec = if id.is_empty() {
+                    "auto".to_string()
+                } else {
+                    id
+                };
+                Task::perform(
+                    async move { d.set_bt_adapter(&spec).await.map_err(err_text) },
+                    |r| Message::Hotspot(Msg::Picked(r)),
+                )
+            }
+            Msg::Picked(result) => {
+                self.toast = Some(match result {
+                    Ok(label) => tf("gui.adapter.picked", &[("adapter", &label)]),
+                    Err(e) => e,
+                });
+                load_adapters(d)
+            }
             Msg::UsbLoaded(row) => {
                 if s.usb_starting && !row.1 {
                     s.usb_starting = false;
@@ -220,6 +310,24 @@ impl App {
         }
     }
 
+    /// Selector del adaptador Bluetooth (Ajustes; solo si hay varios).
+    pub(crate) fn bt_adapter_row(&self, c: Colors) -> Element<'_, Message> {
+        let reply = &self.hotspot.bt_adapters;
+        if reply.1.len() < 2 {
+            return column![].into();
+        }
+        column![
+            adapter_picker(c, t("gui.settings.bt_adapter"), reply, true, |id| {
+                Message::Hotspot(Msg::PickBt(id))
+            }),
+            text(t("gui.settings.bt_adapter_detail"))
+                .size(12)
+                .color(c.on_surface_variant),
+        ]
+        .spacing(4)
+        .into()
+    }
+
     pub(crate) fn hotspot_card(&self, c: Colors) -> Element<'_, Message> {
         let s = &self.hotspot;
         let (active, starting, _, _, band, clients, error, alternative, switched) = &s.row;
@@ -262,6 +370,17 @@ impl App {
                     .size(12)
                     .color(c.on_surface_variant),
             );
+        }
+
+        // Adaptador Wi-Fi de la red (solo si hay varios).
+        if s.wifi_adapters.1.len() > 1 {
+            col = col.push(adapter_picker(
+                c,
+                t("gui.hotspot.adapter"),
+                &s.wifi_adapters,
+                editable_adapter(*active, busy),
+                |id| Message::Hotspot(Msg::PickWifi(id)),
+            ));
         }
 
         // Cambiar de antena sola (ajuste del daemon).
@@ -398,6 +517,66 @@ impl App {
         }
         col.push(usb_col).into()
     }
+}
+
+/// Con la red encendida no se cambia de adaptador.
+fn editable_adapter(active: bool, busy: bool) -> bool {
+    !active && !busy
+}
+
+/// Fila «título + lista desplegable» y el detalle del adaptador en uso.
+pub(crate) fn adapter_picker<'a>(
+    c: Colors,
+    title: &'a str,
+    reply: &AdaptersReply,
+    enabled: bool,
+    on_pick: fn(String) -> Message,
+) -> Element<'a, Message> {
+    let (options, selected) = adapter_choices(reply);
+    let list = pick_list(options, selected, move |o: AdapterChoice| on_pick(o.id))
+        .padding(8)
+        .text_size(13);
+    let list: Element<'a, Message> = if enabled {
+        list.into()
+    } else {
+        // Sin acción: solo informa.
+        container(
+            text(
+                adapter_choices(reply)
+                    .1
+                    .map(|o| o.label)
+                    .unwrap_or_default(),
+            )
+            .size(13),
+        )
+        .into()
+    };
+    let detail = reply
+        .1
+        .iter()
+        .find(|r| r.3)
+        .map(|r| r.5.clone())
+        .unwrap_or_default();
+    column![
+        row![text(title).size(14).width(Length::Fill), list]
+            .spacing(12)
+            .align_y(Alignment::Center),
+        text(detail).size(12).color(c.on_surface_variant),
+    ]
+    .spacing(4)
+    .into()
+}
+
+fn load_adapters(d: DaemonProxy<'static>) -> Task<Message> {
+    Task::perform(
+        async move {
+            (
+                d.wifi_adapters().await.unwrap_or_default(),
+                d.bt_adapters().await.unwrap_or_default(),
+            )
+        },
+        |(wifi, bt)| Message::Hotspot(Msg::AdaptersLoaded(wifi, bt)),
+    )
 }
 
 fn human_bytes(n: u64) -> String {

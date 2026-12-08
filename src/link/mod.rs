@@ -4,6 +4,7 @@
 //! `kushare_tray::Notifier`) y con los controles (D-Bus `org.kushare.Daemon`
 //! en [`dbus`], CLI en [`cli`], menú del tray).
 
+pub mod bt_adapter;
 pub mod cli;
 pub mod clipboard;
 pub mod dbus;
@@ -116,6 +117,34 @@ impl LinkHandle {
 
     fn bump(&self) {
         self.changes.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
+    /// Elige el adaptador Bluetooth (`auto`, MAC, `hciN` o parte del nombre)
+    /// y lo aplica ya: las conexiones nuevas salen por él y los teléfonos
+    /// aprenden su dirección en la siguiente conexión. Devuelve el elegido
+    /// (`None` = automático).
+    pub async fn set_bt_adapter(
+        &self,
+        spec: &str,
+    ) -> anyhow::Result<Option<bt_adapter::BtAdapter>> {
+        let chosen = bt_adapter::pick(&bt_adapter::list().await, spec)?;
+        let address = chosen
+            .as_ref()
+            .map(|a| a.address.clone())
+            .unwrap_or_default();
+        self.features.settings.set_bt_adapter(&address)?;
+        bt_adapter::apply(&address);
+        let session = bluer::Session::new().await?;
+        let adapter = kushare_transfer::bt::adapter(&session).await?;
+        if !adapter.is_powered().await.unwrap_or(false) {
+            adapter.set_powered(true).await?;
+        }
+        let in_use = adapter.address().await?.to_string();
+        tracing::info!(adapter = adapter.name(), address = %in_use, "adaptador Bluetooth elegido");
+        self.manager.set_bt_address(Some(in_use));
+        self.manager.wake_reconnect();
+        self.bump();
+        Ok(chosen)
     }
 
     /// Envía `path` por Bluetooth RFCOMM (perfil de transferencias) a
@@ -445,6 +474,10 @@ pub async fn start(opts: LinkOptions) -> anyhow::Result<LinkHandle> {
     let dirs = directories::ProjectDirs::from("", "", "kushare")
         .ok_or_else(|| anyhow::anyhow!("no se pudo determinar el directorio HOME"))?;
 
+    let settings = Arc::new(settings::SettingsStore::open(dirs.config_dir()));
+    // El adaptador Bluetooth elegido (si hay varios) antes de usar ninguno.
+    bt_adapter::apply(&settings.get().bt_adapter);
+
     // Bluetooth es opcional: sin adaptador, el enlace funciona solo por Wi-Fi.
     let (bt, transfer_bt, bt_address) = match start_bluetooth().await {
         Ok((bt, transfer, addr)) => (Some(bt), transfer, Some(addr)),
@@ -469,12 +502,8 @@ pub async fn start(opts: LinkOptions) -> anyhow::Result<LinkHandle> {
 
     let (events, _) = broadcast::channel(64);
     let (receive_requests, mut receive_rx) = mpsc::unbounded_channel();
-    let features = features::Features::start(
-        manager.clone(),
-        dirs.cache_dir(),
-        dirs.data_dir(),
-        Arc::new(settings::SettingsStore::open(dirs.config_dir())),
-    );
+    let features =
+        features::Features::start(manager.clone(), dirs.cache_dir(), dirs.data_dir(), settings);
     let phone_mpris = phone_mpris::PhoneMpris::start(manager.clone(), features.clone(), &events);
     let handle = LinkHandle {
         manager: manager.clone(),
@@ -736,8 +765,9 @@ fn format_size(bytes: u64) -> String {
 /// otro proceso `kushare send-bt` lo tiene registrado), el enlace sigue.
 async fn start_bluetooth() -> anyhow::Result<(BtService, Option<BtService>, String)> {
     let session = bluer::Session::new().await?;
-    let adapter = session.default_adapter().await?;
+    let adapter = kushare_transfer::bt::adapter(&session).await?;
     let address = adapter.address().await?.to_string();
+    tracing::info!(adapter = adapter.name(), %address, "adaptador Bluetooth");
     let link_spec = ProfileSpec {
         with_agent: true,
         ..ProfileSpec::link()

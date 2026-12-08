@@ -16,6 +16,10 @@
 //!   BSSID en el perfil de NetworkManager mientras la red esté encendida
 //!   (lo que había queda en `hotspot-antena.toml` y se restaura al apagar, o
 //!   al arrancar si el daemon se cerró de golpe).
+//! - **Adaptador**: con un adaptador Wi-Fi libre (p. ej. un dongle USB) el
+//!   AP va entero en él, en su propio canal, sin tocar la Wi-Fi del PC. Se
+//!   elige en `hotspot.toml` (`adapter` = MAC de fábrica de la radio;
+//!   vacío = automático: un adaptador libre si lo hay, si no la Wi-Fi del PC).
 
 use super::hotspot_shared::{self as shared, BRIDGE, HELPER_PATH, HelperConfig};
 use serde::{Deserialize, Serialize};
@@ -56,6 +60,36 @@ struct Antenna {
 struct Config {
     ssid: String,
     password: String,
+    /// MAC de fábrica de la radio elegida (`/sys/class/ieee80211/phyN/macaddress`);
+    /// vacío = automático.
+    #[serde(default)]
+    adapter: String,
+}
+
+/// Un adaptador Wi-Fi del PC (una radio `phyN`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WifiAdapter {
+    pub phy: String,
+    /// MAC de fábrica: identifica al adaptador aunque cambie de puerto USB.
+    pub mac: String,
+    /// Interfaz de red (`wlp0s20f0u5`), si tiene.
+    pub iface: Option<String>,
+    /// «RTL8822BU (USB)», «iwlwifi (integrada)»…
+    pub label: String,
+    pub usb: bool,
+    /// Conectado a una red (es la Wi-Fi del PC).
+    pub connected: bool,
+    /// Admite modo punto de acceso.
+    pub ap: bool,
+}
+
+/// Cómo se monta el AP.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Plan {
+    /// Interfaz virtual sobre la Wi-Fi del PC, en su mismo canal.
+    Shared(shared::WifiIface),
+    /// Un adaptador libre entero para el AP.
+    Dedicated { iface: String, label: String },
 }
 
 /// Estado para la GUI, la CLI y la TUI.
@@ -109,6 +143,10 @@ pub struct Hotspot {
     link_port: std::sync::atomic::AtomicU16,
     /// Ajuste `hotspot-auto-antenna` (lo fija quien la enciende).
     auto_antenna: std::sync::atomic::AtomicBool,
+    /// Adaptador elegido (MAC de fábrica; vacío = automático).
+    adapter: Mutex<String>,
+    /// Con qué adaptador está encendida la red (para el estado).
+    active_label: Mutex<String>,
 }
 
 impl Hotspot {
@@ -126,6 +164,7 @@ impl Hotspot {
         let config = config.unwrap_or_else(|| Config {
             ssid: default_ssid.clone(),
             password: shared::random_password(12),
+            adapter: String::new(),
         });
         let this = Arc::new(Self {
             path,
@@ -140,6 +179,8 @@ impl Hotspot {
             changed: watch::channel(0).0,
             link_port: std::sync::atomic::AtomicU16::new(0),
             auto_antenna: std::sync::atomic::AtomicBool::new(true),
+            adapter: Mutex::new(config.adapter.clone()),
+            active_label: Mutex::default(),
         });
         if let Err(err) = this.save(&config) {
             tracing::warn!(?err, "no se pudo guardar hotspot.toml");
@@ -205,6 +246,7 @@ impl Hotspot {
         let config = Config {
             ssid: ssid.clone(),
             password: password.to_string(),
+            adapter: self.adapter(),
         };
         self.save(&config)?;
         self.update(|st| {
@@ -212,6 +254,84 @@ impl Hotspot {
             st.password = password.to_string();
         });
         Ok(())
+    }
+
+    /// Adaptador elegido (MAC de fábrica; vacío = automático).
+    pub fn adapter(&self) -> String {
+        self.adapter.lock().expect("mutex envenenado").clone()
+    }
+
+    /// Elige el adaptador Wi-Fi para la red: `auto`, la MAC, la interfaz
+    /// (`wlp0s20f0u5`), la radio (`phy2`) o parte de su nombre. Se aplica la
+    /// próxima vez que se encienda. Devuelve el adaptador elegido (`None` =
+    /// automático).
+    pub async fn set_adapter(&self, spec: &str) -> anyhow::Result<Option<WifiAdapter>> {
+        let adapters = wifi_adapters().await;
+        let chosen = pick_adapter(&adapters, spec)?;
+        if let Some(a) = &chosen {
+            anyhow::ensure!(a.ap, "{} no admite modo punto de acceso", a.label);
+        }
+        let mac = chosen.as_ref().map(|a| a.mac.clone()).unwrap_or_default();
+        *self.adapter.lock().expect("mutex envenenado") = mac.clone();
+        let st = self.status();
+        self.save(&Config {
+            ssid: st.ssid,
+            password: st.password,
+            adapter: mac,
+        })?;
+        self.changed.send_modify(|n| *n = n.wrapping_add(1));
+        Ok(chosen)
+    }
+
+    /// La interfaz con la que se encendería (o está encendida) la red.
+    pub async fn planned_iface(&self) -> Option<String> {
+        match self.plan().await.ok()? {
+            Plan::Dedicated { iface, .. } => Some(iface),
+            Plan::Shared(wifi) => Some(wifi.name),
+        }
+    }
+
+    /// Qué hacer al encender, según el adaptador elegido.
+    async fn plan(&self) -> anyhow::Result<Plan> {
+        let adapters = wifi_adapters().await;
+        let wanted = self.adapter();
+        let dedicated = |a: &WifiAdapter| Plan::Dedicated {
+            iface: a.iface.clone().unwrap_or_default(),
+            label: a.label.clone(),
+        };
+        if !wanted.is_empty() {
+            let a = adapters
+                .iter()
+                .find(|a| a.mac.eq_ignore_ascii_case(&wanted))
+                .ok_or_else(|| {
+                    anyhow::anyhow!("el adaptador Wi-Fi elegido ({wanted}) no está conectado al PC")
+                })?;
+            anyhow::ensure!(a.iface.is_some(), "{} no tiene interfaz de red", a.label);
+            anyhow::ensure!(a.ap, "{} no admite modo punto de acceso", a.label);
+            if !a.connected {
+                return Ok(dedicated(a));
+            }
+        } else if let Some(a) = adapters
+            .iter()
+            .find(|a| a.ap && !a.connected && a.iface.is_some())
+        {
+            return Ok(dedicated(a));
+        }
+        let wifi = match &wanted.is_empty() {
+            true => base_wifi().await?,
+            false => {
+                let iface = adapters
+                    .iter()
+                    .find(|a| a.mac.eq_ignore_ascii_case(&wanted))
+                    .and_then(|a| a.iface.clone())
+                    .unwrap_or_default();
+                shared::parse_iw_dev(&iw(&["dev"]).await?)
+                    .into_iter()
+                    .find(|i| i.name == iface)
+                    .ok_or_else(|| anyhow::anyhow!("no se encontró la interfaz {iface}"))?
+            }
+        };
+        Ok(Plan::Shared(wifi))
     }
 
     /// Texto del QR para conectarse.
@@ -379,13 +499,28 @@ impl Hotspot {
         if !Path::new(HELPER_PATH).is_file() {
             anyhow::bail!("falta el ayudante {HELPER_PATH} (se instala con el paquete de kushare)");
         }
-        let wifi = base_wifi().await?;
+        let (wifi, dedicated) = match self.plan().await? {
+            Plan::Dedicated { iface, label } => {
+                *self.active_label.lock().expect("mutex envenenado") = label;
+                (
+                    shared::WifiIface {
+                        name: iface,
+                        kind: "managed".into(),
+                        channel: None,
+                    },
+                    true,
+                )
+            }
+            Plan::Shared(wifi) => {
+                self.active_label.lock().expect("mutex envenenado").clear();
+                (wifi, false)
+            }
+        };
         // ¿Puede la tarjeta emitir en el canal en el que está? Si no, ver si
         // hay otra antena de la misma red a la que pasarse.
-        if let Some(channel) = wifi.channel
-            && iw(&["phy"])
-                .await
-                .is_ok_and(|p| shared::channel_no_ir(&p, channel))
+        if !dedicated
+            && let Some(channel) = wifi.channel
+            && shared::channel_no_ir(&phy_info(&wifi.name).await, channel)
         {
             let alt = find_alternative(&wifi.name, wifi.channel)
                 .await
@@ -442,6 +577,7 @@ impl Hotspot {
             ssid: st.ssid,
             password: st.password,
             link_port: self.link_port.load(std::sync::atomic::Ordering::Relaxed),
+            dedicated,
         };
         config.validate().map_err(anyhow::Error::msg)?;
         let mut child = Command::new("pkexec")
@@ -476,11 +612,16 @@ impl Hotspot {
         match word {
             "ready" => {
                 let (channel, band) = rest.split_once(' ').unwrap_or((rest, ""));
+                let label = self.active_label.lock().expect("mutex envenenado").clone();
                 self.update(|st| {
                     st.active = true;
                     st.starting = false;
                     st.error.clear();
-                    st.band = format!("{band} · canal {channel}");
+                    st.band = if label.is_empty() {
+                        format!("{band} · canal {channel}")
+                    } else {
+                        format!("{band} · canal {channel} · {label}")
+                    };
                 });
                 ready.send_replace(Some(Ok(())));
             }
@@ -561,6 +702,121 @@ async fn iw(args: &[&str]) -> anyhow::Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// `iw phy <phy> info` de la radio de `iface` (solo esa).
+async fn phy_info(iface: &str) -> String {
+    let Ok(phy) = std::fs::read_to_string(format!("/sys/class/net/{iface}/phy80211/name")) else {
+        return String::new();
+    };
+    iw(&["phy", phy.trim(), "info"]).await.unwrap_or_default()
+}
+
+/// Los adaptadores Wi-Fi del PC, con lo que admite cada uno.
+pub async fn wifi_adapters() -> Vec<WifiAdapter> {
+    let iw_dev = shared::parse_iw_dev(&iw(&["dev"]).await.unwrap_or_default());
+    let mut out = Vec::new();
+    let Ok(dir) = std::fs::read_dir("/sys/class/ieee80211") else {
+        return out;
+    };
+    let mut phys: Vec<_> = dir.filter_map(Result::ok).collect();
+    phys.sort_by_key(|e| e.file_name());
+    for entry in phys {
+        let phy = entry.file_name().to_string_lossy().into_owned();
+        let base = entry.path();
+        let mac = std::fs::read_to_string(base.join("macaddress"))
+            .map(|m| m.trim().to_lowercase())
+            .unwrap_or_default();
+        let device = std::fs::canonicalize(base.join("device")).unwrap_or_default();
+        let usb = device.to_string_lossy().contains("/usb");
+        let driver = std::fs::read_link(base.join("device/driver"))
+            .ok()
+            .and_then(|d| d.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .unwrap_or_default();
+        let product = std::fs::read_to_string(device.join("../product"))
+            .map(|p| p.trim().to_string())
+            .unwrap_or_default();
+        let iface = std::fs::read_dir(base.join("device/net"))
+            .ok()
+            .and_then(|d| {
+                d.filter_map(Result::ok)
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .filter(|n| n != shared::AP_IFACE)
+                    .min()
+            });
+        let connected = iface.as_ref().is_some_and(|i| {
+            iw_dev
+                .iter()
+                .any(|d| &d.name == i && d.kind == "managed" && d.channel.is_some())
+        });
+        let info = iw(&["phy", &phy, "info"]).await.unwrap_or_default();
+        out.push(WifiAdapter {
+            label: adapter_label(&driver, &product, usb),
+            ap: supports_ap(&info),
+            phy,
+            mac,
+            iface,
+            usb,
+            connected,
+        });
+    }
+    out
+}
+
+/// «RTL8822BU (USB)», «iwlwifi (integrada)».
+fn adapter_label(driver: &str, product: &str, usb: bool) -> String {
+    // El nombre del chip suele venir en el controlador (`rtw88_8822bu`).
+    let chip = driver
+        .rsplit('_')
+        .next()
+        .filter(|c| c.len() >= 4 && c.chars().any(|ch| ch.is_ascii_digit()) && driver.contains('_'))
+        .map(|c| format!("RTL{}", c.to_uppercase()))
+        .filter(|_| driver.starts_with("rtw") || driver.starts_with("rtl"));
+    let vendor = match driver {
+        d if d.starts_with("iwl") => Some("Intel"),
+        d if d.starts_with("ath") => Some("Qualcomm Atheros"),
+        d if d.starts_with("mt7") => Some("MediaTek"),
+        d if d.starts_with("brcm") => Some("Broadcom"),
+        _ => None,
+    };
+    let name = chip
+        .or_else(|| vendor.map(str::to_string))
+        .or_else(|| (!product.is_empty() && product.len() <= 24).then(|| product.to_string()))
+        .unwrap_or_else(|| driver.to_string());
+    format!("{name} ({})", if usb { "USB" } else { "integrada" })
+}
+
+/// Si `iw phy <phy> info` lista el modo AP.
+fn supports_ap(info: &str) -> bool {
+    info.split("Supported interface modes:")
+        .nth(1)
+        .map(|rest| {
+            rest.lines()
+                .skip(1)
+                .take_while(|l| l.trim_start().starts_with('*'))
+                .any(|l| l.trim().trim_start_matches('*').trim() == "AP")
+        })
+        .unwrap_or(false)
+}
+
+/// El adaptador que describe `spec` (`auto` → `None`).
+fn pick_adapter(adapters: &[WifiAdapter], spec: &str) -> anyhow::Result<Option<WifiAdapter>> {
+    let spec = spec.trim();
+    if spec.is_empty() || spec.eq_ignore_ascii_case("auto") {
+        return Ok(None);
+    }
+    let lower = spec.to_lowercase();
+    adapters
+        .iter()
+        .find(|a| a.mac == lower || a.phy == lower || a.iface.as_deref() == Some(spec))
+        .or_else(|| {
+            adapters
+                .iter()
+                .find(|a| a.label.to_lowercase().contains(&lower))
+        })
+        .cloned()
+        .map(Some)
+        .ok_or_else(|| anyhow::anyhow!("no hay ningún adaptador Wi-Fi «{spec}»"))
+}
+
 /// La Wi-Fi del PC (y su canal, si está conectada).
 async fn base_wifi() -> anyhow::Result<shared::WifiIface> {
     let ifaces = shared::parse_iw_dev(&iw(&["dev"]).await?);
@@ -584,7 +840,7 @@ async fn find_alternative(iface: &str, current: Option<u32>) -> anyhow::Result<O
         iface,
     ])
     .await?;
-    let phy = iw(&["phy"]).await.unwrap_or_default();
+    let phy = phy_info(iface).await;
     Ok(pick_alternative(&list, current, |c| {
         shared::channel_no_ir(&phy, c)
     }))
@@ -696,6 +952,21 @@ mod tests {
         assert_eq!(alt.channel, 157);
         assert!(pick_alternative(list, Some(36), |_| true).is_none());
         assert_eq!(unescape_terse("AA\\:46"), "AA:46");
+    }
+
+    #[test]
+    fn adapters_have_readable_names() {
+        assert_eq!(
+            adapter_label("rtw88_8822bu", "802.11ac NIC", true),
+            "RTL8822BU (USB)"
+        );
+        assert_eq!(adapter_label("iwlwifi", "", false), "Intel (integrada)");
+        assert_eq!(adapter_label("mt7921u", "Wireless", true), "MediaTek (USB)");
+        let modes = "\tSupported interface modes:\n\t\t * IBSS\n\t\t * managed\n\t\t * AP\n\t\t * AP/VLAN\n\tBand 1:\n";
+        assert!(supports_ap(modes));
+        assert!(!supports_ap(
+            "\tSupported interface modes:\n\t\t * managed\n\tBand 1:\n"
+        ));
     }
 
     #[test]

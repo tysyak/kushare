@@ -248,8 +248,27 @@ pub async fn run_doctor() -> anyhow::Result<()> {
 
     // --- Bluetooth ------------------------------------------------------------
     r.section("Bluetooth");
+    crate::link::bt_adapter::apply_from_config();
+    let adapters = crate::link::bt_adapter::list().await;
+    if adapters.len() > 1 {
+        let chosen = kushare_transfer::bt::preferred_adapter();
+        r.line(
+            Level::Info,
+            format!(
+                "{} adaptadores: {} (elegido: {})",
+                adapters.len(),
+                adapters
+                    .iter()
+                    .map(|a| format!("{} {}", a.name, a.label))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                chosen.map_or_else(|| "automático".to_string(), |c| c.to_string())
+            ),
+        );
+        r.fix("elige uno con `kushare bt-adapter <hciN|MAC|usb>` (o `auto`)");
+    }
     match bluer::Session::new().await {
-        Ok(session) => match session.default_adapter().await {
+        Ok(session) => match kushare_transfer::bt::adapter(&session).await {
             Ok(adapter) => {
                 let address = adapter
                     .address()
@@ -360,8 +379,14 @@ pub async fn run_doctor() -> anyhow::Result<()> {
         match run("iw", &["dev"]) {
             Some(out) => match hs::base_iface(&hs::parse_iw_dev(&out)) {
                 Some(iface) => {
+                    let phy = std::fs::read_to_string(format!(
+                        "/sys/class/net/{}/phy80211/name",
+                        iface.name
+                    ))
+                    .ok()
+                    .and_then(|p| run("iw", &["phy", p.trim(), "info"]));
                     if let Some(c) = iface.channel
-                        && run("iw", &["phy"]).is_some_and(|p| hs::channel_no_ir(&p, c))
+                        && phy.is_some_and(|p| hs::channel_no_ir(&p, c))
                     {
                         r.line(Level::Warn, hs::no_ir_error(c));
                         r.fix("al encender la red kushare ofrece pasarse a otra antena de la misma red, si la hay");
@@ -385,6 +410,23 @@ pub async fn run_doctor() -> anyhow::Result<()> {
                 r.fix("instala el paquete iw");
                 ok = false;
             }
+        }
+        let wifi = crate::link::hotspot::wifi_adapters().await;
+        if let Some(free) = wifi
+            .iter()
+            .find(|a| a.ap && !a.connected && a.iface.is_some())
+        {
+            r.line(
+                Level::Ok,
+                format!(
+                    "adaptador libre {} ({}): la red va entera en él, en su propio canal",
+                    free.label,
+                    free.iface.as_deref().unwrap_or_default()
+                ),
+            );
+        }
+        if wifi.len() > 1 {
+            r.fix("elige el adaptador de la red con `kushare hotspot adapter <interfaz|usb|auto>`");
         }
         if ok {
             if run("iw", &["list"]).is_some_and(|l| hs::supports_concurrent_ap(&l)) {

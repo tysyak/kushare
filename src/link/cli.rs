@@ -204,6 +204,9 @@ pub enum LinkCommand {
         #[arg(value_enum)]
         state: Option<Toggle>,
     },
+    /// Adaptador Bluetooth que usa kushare si hay varios (sin argumento los
+    /// lista): `auto`, su MAC, `hciN` o parte del nombre (`usb`).
+    BtAdapter { adapter: Option<String> },
     /// Salidas y entradas de audio del PC; `--output`/`--input` elige (id o parte del nombre).
     PcAudio {
         #[arg(long)]
@@ -266,6 +269,10 @@ pub enum HotspotAction {
     },
     /// Manda la red al teléfono para que ofrezca conectarse (sin escanear).
     Send { device: String },
+    /// Adaptador Wi-Fi para la red (sin argumento los lista): `auto`, su MAC,
+    /// la interfaz o parte del nombre (`usb`). Uno libre (p. ej. un dongle
+    /// USB) lleva la red entera, sin depender de la Wi-Fi del PC.
+    Adapter { adapter: Option<String> },
 }
 
 #[derive(Subcommand, Debug)]
@@ -885,6 +892,19 @@ pub async fn run(command: LinkCommand) -> anyhow::Result<()> {
                 }
             }
         },
+        LinkCommand::BtAdapter { adapter } => {
+            if let Some(spec) = adapter {
+                let label = daemon.set_bt_adapter(&spec).await?;
+                println!("Adaptador Bluetooth: {label}.");
+            }
+            let (chosen, rows) = daemon.bt_adapters().await?;
+            print_adapters("Adaptadores Bluetooth", &chosen, &rows);
+            if !chosen.is_empty() {
+                println!(
+                    "El teléfono tiene que estar vinculado por Bluetooth con este adaptador (`kushare pair <MAC del teléfono>` o los ajustes de Bluetooth)."
+                );
+            }
+        }
         LinkCommand::PcAudio { output, input } => {
             let (outputs, inputs) = daemon.local_audio().await?;
             let pick = |list: &[(String, String, bool)], q: &str| {
@@ -1032,6 +1052,32 @@ async fn ask(question: &str) -> bool {
 }
 
 /// `kushare hotspot …`.
+/// Lista de adaptadores: `▶` el que se usa, `(elegido)` / automático.
+fn print_adapters(title: &str, chosen: &str, rows: &[kushare_dbus::AdapterRow]) {
+    let mode = if chosen.is_empty() {
+        "automático".to_string()
+    } else {
+        rows.iter()
+            .find(|r| r.0.eq_ignore_ascii_case(chosen))
+            .map(|r| r.2.clone())
+            .unwrap_or_else(|| format!("{chosen} (no conectado)"))
+    };
+    println!("{title} (elegido: {mode}):");
+    if rows.is_empty() {
+        println!("  (ninguno)");
+    }
+    for (id, name, label, in_use, ok, detail) in rows {
+        let mark = if *in_use { "▶" } else { " " };
+        let detail = if detail.is_empty() {
+            String::new()
+        } else {
+            format!(" — {detail}")
+        };
+        let warn = if *ok { "" } else { " ✗" };
+        println!("  {mark} {name:<14} {id}  {label}{warn}{detail}");
+    }
+}
+
 async fn hotspot(daemon: &DaemonProxy<'_>, action: HotspotAction) -> anyhow::Result<()> {
     match action {
         HotspotAction::On { switch_antenna } => {
@@ -1095,6 +1141,17 @@ async fn hotspot(daemon: &DaemonProxy<'_>, action: HotspotAction) -> anyhow::Res
             }
             daemon.hotspot_send(&device).await?;
             println!("Red enviada: el teléfono te preguntará si quieres conectarte.");
+        }
+        HotspotAction::Adapter { adapter } => {
+            if let Some(spec) = adapter {
+                let label = daemon.set_wifi_adapter(&spec).await?;
+                println!("Adaptador Wi-Fi para la red: {label}.");
+                if daemon.hotspot_status().await?.0 {
+                    println!("Se aplica la próxima vez que enciendas la red.");
+                }
+            }
+            let (chosen, rows) = daemon.wifi_adapters().await?;
+            print_adapters("Adaptadores Wi-Fi", &chosen, &rows);
         }
     }
     Ok(())

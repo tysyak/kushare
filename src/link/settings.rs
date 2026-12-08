@@ -35,6 +35,9 @@ pub struct Settings {
     /// Publicar los reproductores del teléfono como reproductores MPRIS del
     /// escritorio mientras su audio Bluetooth suena en el PC.
     pub phone_mpris: bool,
+    /// Adaptador Bluetooth que usa kushare (su MAC); vacío = automático.
+    /// No es un interruptor: se cambia con `kushare bt-adapter`.
+    pub bt_adapter: String,
 }
 
 impl Default for Settings {
@@ -50,6 +53,7 @@ impl Default for Settings {
             dynamic_lock: false,
             hotspot_auto_antenna: true,
             phone_mpris: true,
+            bt_adapter: String::new(),
         }
     }
 }
@@ -131,7 +135,18 @@ impl SettingsStore {
             .slot(name)
             .ok_or_else(|| anyhow::anyhow!("ajuste {name:?} desconocido: {}", NAMES.join(", ")))?;
         *slot = on;
-        let text = toml::to_string_pretty(&*value)?;
+        self.write(&value)
+    }
+
+    /// Guarda el adaptador Bluetooth elegido (`""` = automático).
+    pub fn set_bt_adapter(&self, address: &str) -> anyhow::Result<()> {
+        let mut value = self.value.lock().expect("mutex envenenado");
+        value.bt_adapter = address.to_string();
+        self.write(&value)
+    }
+
+    fn write(&self, value: &Settings) -> anyhow::Result<()> {
+        let text = toml::to_string_pretty(value)?;
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir)?;
         }

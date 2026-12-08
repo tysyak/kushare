@@ -88,8 +88,19 @@ pub async fn snapshot(daemon: DaemonProxy<'static>) -> Result<Snapshot, String> 
 /// candidatos a emparejar el enlace por RFCOMM.
 pub async fn bonded_bluetooth() -> Vec<(String, String)> {
     async fn list() -> bluer::Result<Vec<(String, String)>> {
+        // El adaptador elegido con `kushare bt-adapter` (en daemon.toml).
+        let preferred = directories::ProjectDirs::from("", "", "kushare")
+            .and_then(|d| std::fs::read_to_string(d.config_dir().join("daemon.toml")).ok())
+            .and_then(|s| toml::from_str::<toml::Table>(&s).ok())
+            .and_then(|t| {
+                t.get("bt_adapter")?
+                    .as_str()?
+                    .parse::<bluer::Address>()
+                    .ok()
+            });
+        kushare_transfer::bt::set_preferred_adapter(preferred);
         let session = bluer::Session::new().await?;
-        let adapter = session.default_adapter().await?;
+        let adapter = kushare_transfer::bt::adapter(&session).await?;
         let mut out = Vec::new();
         for address in adapter.device_addresses().await? {
             let device = adapter.device(address)?;

@@ -301,6 +301,7 @@ impl App {
                 self.setting("dynamic-lock"),
                 |on| Message::SetSetting("dynamic-lock".into(), on),
             ),
+            self.bt_adapter_row(c),
             self.switch_row(
                 c,
                 t("gui.settings.phone_mpris"),

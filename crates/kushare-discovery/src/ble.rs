@@ -178,7 +178,11 @@ pub struct BleAdvertiser {
 impl BleAdvertiser {
     pub async fn new() -> anyhow::Result<Self> {
         let session = bluer::Session::new().await?;
-        let adapter = session.default_adapter().await?;
+        Self::with_adapter(session.default_adapter().await?).await
+    }
+
+    /// Anuncia por un adaptador concreto (el que eligió el usuario).
+    pub async fn with_adapter(adapter: bluer::Adapter) -> anyhow::Result<Self> {
         adapter.set_powered(true).await?;
         Ok(Self { adapter })
     }
@@ -211,7 +215,11 @@ pub struct BleScanner {
 impl BleScanner {
     pub async fn new() -> anyhow::Result<Self> {
         let session = bluer::Session::new().await?;
-        let adapter = session.default_adapter().await?;
+        Self::with_adapter(session.default_adapter().await?).await
+    }
+
+    /// Escanea con un adaptador concreto (el que eligió el usuario).
+    pub async fn with_adapter(adapter: bluer::Adapter) -> anyhow::Result<Self> {
         adapter.set_powered(true).await?;
         Ok(Self { adapter })
     }

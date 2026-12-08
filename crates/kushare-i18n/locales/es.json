@@ -221,7 +221,9 @@
       "nav_bottom": "Abajo",
       "nav_right": "Derecha",
       "side_panel": "Mostrar panel del teléfono",
-      "side_panel_detail": "Si la ventana es ancha, el estado del teléfono y sus notificaciones se ven siempre al lado de la página."
+      "side_panel_detail": "Si la ventana es ancha, el estado del teléfono y sus notificaciones se ven siempre al lado de la página.",
+      "bt_adapter": "Adaptador Bluetooth",
+      "bt_adapter_detail": "El que usa kushare con el teléfono. Si cambias, vincula antes el teléfono por Bluetooth con el nuevo adaptador."
     },
     "theme": {
       "dark": "Oscuro",
@@ -439,7 +441,13 @@
       "usb_failed": "No se pudo compartir internet por USB.",
       "auto_antenna": "Cambiar de antena automáticamente",
       "auto_antenna_detail": "Si el canal de la Wi-Fi del PC no sirve, se pasa sola a otra antena de la misma red mientras la red esté encendida.",
-      "switched": "La Wi-Fi del PC usa la antena del {antenna} mientras la red esté encendida; al apagarla vuelve a la de antes."
+      "switched": "La Wi-Fi del PC usa la antena del {antenna} mientras la red esté encendida; al apagarla vuelve a la de antes.",
+      "adapter": "Adaptador Wi-Fi"
+    },
+    "adapter": {
+      "auto": "Automático",
+      "auto_with": "Automático ({adapter})",
+      "picked": "Adaptador: {adapter}"
     }
   },
   "tray": {

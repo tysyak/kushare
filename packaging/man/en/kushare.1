@@ -251,6 +251,15 @@ turned on.
 Send the network to the phone over the link: it asks whether to connect, with
 no scanning.
 .TP
+.BR "hotspot adapter" " [\fIADAPTER\fR | " auto ]
+Wi-Fi adapter for the network; without an argument it lists them (▶ the one
+that will be used). Pick it by MAC, interface or part of its name
+.RB ( usb ).
+A free adapter (e.g. a USB dongle) carries the whole network on its own
+channel (5 GHz when possible) without touching the PC's Wi-Fi; with
+.B auto
+a free one is used if there is one.
+.TP
 .BR "usb\-internet on " \fIDEVICE\fR " | " off " | " status
 Share the PC's internet over the USB cable (advanced). The phone opens a VPN
 (asking for permission the first time) and sends its traffic through
@@ -260,6 +269,14 @@ to the PC, which routes it through a
 tunnel created by NetworkManager (NAT and DNS, no root). Requires USB
 debugging enabled and the PC authorized.
 .SS This PC
+.TP
+.BR bt\-adapter " [\fIADAPTER\fR | " auto ]
+Bluetooth adapter kushare uses when there are several (the built-in one and a
+USB dongle); without an argument it lists them. Pick it by MAC,
+.B hciN
+or part of its name
+.RB ( usb ).
+The phone must be paired over Bluetooth with that adapter.
 .TP
 .BR clipboard " [" \-\-clear "] [" \-\-copy " \fIN\fR]"
 Shared clipboard history.

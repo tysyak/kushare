@@ -293,7 +293,20 @@ async fn run(settings: Settings, link_port: u16) -> anyhow::Result<()> {
     // abajo. Ver kushare-discovery::ble: solo sirve como señal de
     // proximidad (kushare-a-kushare por ahora), nunca transporta el
     // archivo — eso sigue siendo TCP.
-    let _ble_advertisement = match BleAdvertiser::new().await {
+    // El adaptador Bluetooth elegido (`kushare bt-adapter`), si hay varios.
+    let ble_adapter = async {
+        let session = bluer::Session::new().await.ok()?;
+        kushare_transfer::bt::adapter(&session).await.ok()
+    };
+    let ble_adapter = {
+        crate::link::bt_adapter::apply_from_config();
+        ble_adapter.await
+    };
+    let ble_advertiser = match &ble_adapter {
+        Some(a) => BleAdvertiser::with_adapter(a.clone()).await,
+        None => BleAdvertiser::new().await,
+    };
+    let _ble_advertisement = match ble_advertiser {
         Ok(advertiser) => match advertiser.start_advertising(&endpoint_id).await {
             Ok(handle) => {
                 tracing::info!("anunciando por BLE");
@@ -310,7 +323,11 @@ async fn run(settings: Settings, link_port: u16) -> anyhow::Result<()> {
         }
     };
 
-    match BleScanner::new().await {
+    let scanner = match ble_adapter {
+        Some(a) => BleScanner::with_adapter(a).await,
+        None => BleScanner::new().await,
+    };
+    match scanner {
         Ok(scanner) => match scanner.scan().await {
             Ok(mut sightings) => {
                 tokio::spawn(async move {

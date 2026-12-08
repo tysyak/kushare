@@ -13,6 +13,9 @@
 //! - Informa por stdout, una línea por evento: `ready <canal> <banda>`,
 //!   `clients <n>`, `error <texto>`.
 //! - Si la Wi-Fi del PC cambia de canal, reinicia `hostapd` en el nuevo.
+//! - Con `dedicated` (un adaptador libre, p. ej. un dongle USB) usa esa
+//!   interfaz entera como AP, en su propio canal (5 GHz si la radio puede,
+//!   si no 2,4), y al terminar la devuelve a modo cliente y a NetworkManager.
 //! - Cuando se cierra stdin (el daemon lo para o se muere) lo desmonta todo.
 //!
 //! Solo ejecuta `iw`, `ip` y `hostapd`, buscados en rutas fijas del sistema.
@@ -148,6 +151,29 @@ fn current_channel(tools: &Tools, base: &str) -> u32 {
         .unwrap_or(shared::FALLBACK_CHANNEL)
 }
 
+/// `iw phy <phy> info` de la radio de `iface` (solo esa: con varias
+/// tarjetas, `iw phy` mezcla sus canales).
+fn phy_info(tools: &Tools, iface: &str) -> String {
+    std::fs::read_to_string(format!("/sys/class/net/{iface}/phy80211/name"))
+        .ok()
+        .and_then(|phy| run(&tools.iw, &["phy", phy.trim(), "info"]).ok())
+        .unwrap_or_default()
+}
+
+/// MAC actuales de las otras interfaces Wi-Fi del PC (no deben poder
+/// conectarse al AP: ver `write_config`).
+fn other_wifi_macs(ap: &str) -> Vec<String> {
+    let Ok(dir) = std::fs::read_dir("/sys/class/net") else {
+        return Vec::new();
+    };
+    dir.filter_map(Result::ok)
+        .filter(|e| e.file_name() != ap && e.path().join("phy80211").exists())
+        .filter_map(|e| std::fs::read_to_string(e.path().join("address")).ok())
+        .map(|mac| mac.trim().to_string())
+        .filter(|mac| !mac.is_empty())
+        .collect()
+}
+
 /// MAC de la interfaz virtual: la de la Wi-Fi con el bit de «administrada
 /// localmente» y el último byte cambiado, para que no coincidan.
 fn ap_mac(base: &str) -> Result<String, String> {
@@ -171,7 +197,13 @@ fn ap_mac(base: &str) -> Result<String, String> {
         .join(":"))
 }
 
-fn write_config(cfg: &HelperConfig, channel: u32) -> Result<PathBuf, String> {
+fn write_config(
+    cfg: &HelperConfig,
+    ap: &str,
+    channel: u32,
+    country: Option<&str>,
+    extra: &str,
+) -> Result<PathBuf, String> {
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -183,20 +215,23 @@ fn write_config(cfg: &HelperConfig, channel: u32) -> Result<PathBuf, String> {
     // tarjeta: el router de la red del PC lo expulsa y hostapd se cae. Mejor
     // rechazar a ese cliente.
     let deny = Path::new(RUN_DIR).join("deny.mac");
-    let base_mac = std::fs::read_to_string(format!("/sys/class/net/{}/address", cfg.base_iface))
-        .unwrap_or_default();
-    write_private(&deny, format!("{}\n", base_mac.trim()).as_bytes())?;
+    let mut macs = other_wifi_macs(ap).join("\n");
+    macs.push('\n');
+    write_private(&deny, macs.as_bytes())?;
     let (mode, _) = shared::band(channel);
     let wide = if mode == "a" {
-        "ieee80211n=1\nieee80211ac=1\n"
+        format!("ieee80211n=1\nieee80211ac=1\n{extra}")
     } else {
-        "ieee80211n=1\n"
+        "ieee80211n=1\n".to_string()
     };
     // `ssid2` en hexadecimal: admite cualquier nombre (UTF-8, comillas…)
     // sin riesgo de colar otra línea en el archivo. La clave ya se validó
     // como ASCII imprimible sin saltos de línea.
+    let country = country
+        .map(|cc| format!("country_code={cc}\nieee80211d=1\n"))
+        .unwrap_or_default();
     let text = format!(
-        "interface={AP_IFACE}\nbridge={BRIDGE}\ndriver=nl80211\nssid2={}\nutf8_ssid=1\n\
+        "interface={ap}\nbridge={BRIDGE}\ndriver=nl80211\nssid2={}\nutf8_ssid=1\n{country}\
          hw_mode={mode}\nchannel={channel}\n{wide}wmm_enabled=1\n\
          macaddr_acl=0\ndeny_mac_file={}\n\
          wpa=2\nwpa_key_mgmt=WPA-PSK\nrsn_pairwise=CCMP\nwpa_passphrase={}\n",
@@ -273,8 +308,35 @@ fn start_hostapd(
     Ok(child)
 }
 
-fn stations(tools: &Tools) -> usize {
-    run(&tools.iw, &["dev", AP_IFACE, "station", "dump"])
+/// Prepara un adaptador dedicado: fuera de NetworkManager y en modo AP.
+fn prepare_dedicated(tools: &Tools, iface: &str) -> Result<(), String> {
+    if let Some(nmcli) = &tools.nmcli {
+        let _ = run(nmcli, &["device", "disconnect", iface]);
+        run(nmcli, &["device", "set", iface, "managed", "no"])?;
+    }
+    run(&tools.ip, &["link", "set", iface, "down"])?;
+    run(&tools.iw, &["dev", iface, "set", "type", "__ap"])?;
+    // La MAC de fábrica (NetworkManager pone una aleatoria al buscar redes).
+    if let Some(phy) = std::fs::read_to_string(format!("/sys/class/net/{iface}/phy80211/name")).ok()
+        && let Ok(mac) =
+            std::fs::read_to_string(format!("/sys/class/ieee80211/{}/macaddress", phy.trim()))
+    {
+        let _ = run(&tools.ip, &["link", "set", iface, "address", mac.trim()]);
+    }
+    Ok(())
+}
+
+/// Devuelve el adaptador dedicado a modo cliente y a NetworkManager.
+fn release_dedicated(tools: &Tools, iface: &str) {
+    let _ = run(&tools.ip, &["link", "set", iface, "down"]);
+    let _ = run(&tools.iw, &["dev", iface, "set", "type", "managed"]);
+    if let Some(nmcli) = &tools.nmcli {
+        let _ = run(nmcli, &["device", "set", iface, "managed", "yes"]);
+    }
+}
+
+fn stations(tools: &Tools, ap: &str) -> usize {
+    run(&tools.iw, &["dev", ap, "station", "dump"])
         .map(|out| out.lines().filter(|l| l.starts_with("Station ")).count())
         .unwrap_or(0)
 }
@@ -299,9 +361,13 @@ fn stop_hostapd(child: &mut Option<Child>) {
     let _ = c.wait();
 }
 
-fn cleanup(tools: &Tools, child: &mut Option<Child>) {
+fn cleanup(tools: &Tools, cfg: &HelperConfig, child: &mut Option<Child>) {
     stop_hostapd(child);
-    let _ = run(&tools.iw, &["dev", AP_IFACE, "del"]);
+    if cfg.dedicated {
+        release_dedicated(tools, &cfg.base_iface);
+    } else {
+        let _ = run(&tools.iw, &["dev", AP_IFACE, "del"]);
+    }
     let _ = std::fs::remove_file(Path::new(RUN_DIR).join("hostapd.conf"));
     let _ = std::fs::remove_file(Path::new(RUN_DIR).join("deny.mac"));
 }
@@ -342,6 +408,17 @@ fn main() {
         say(&format!("error no existe la interfaz {}", cfg.base_iface));
         std::process::exit(2);
     }
+    if !Path::new("/sys/class/net")
+        .join(&cfg.base_iface)
+        .join("phy80211")
+        .exists()
+    {
+        say(&format!(
+            "error {} no es una interfaz Wi-Fi",
+            cfg.base_iface
+        ));
+        std::process::exit(2);
+    }
 
     let (tx, rx) = mpsc::channel();
     // stdin: cuando se cierra, se apaga todo.
@@ -367,21 +444,49 @@ fn main() {
 
     let firewall = open_firewall(&tools, cfg.link_port);
     let mut child: Option<Child> = None;
-    let mut channel = current_channel(&tools, &cfg.base_iface);
+    let ap = if cfg.dedicated {
+        cfg.base_iface.clone()
+    } else {
+        AP_IFACE.to_string()
+    };
+    let country = run(&tools.iw, &["reg", "get"])
+        .ok()
+        .and_then(|r| shared::known_country(&r));
+    let mut channel = if cfg.dedicated {
+        shared::dedicated_channel(&phy_info(&tools, &cfg.base_iface))
+    } else {
+        current_channel(&tools, &cfg.base_iface)
+    };
     let mut generation = 0u32;
-    let start = |channel: u32, generation: u32, child: &mut Option<Child>| -> Result<(), String> {
+    // Con adaptador dedicado en 5 GHz: más ancho de canal (se quita si
+    // hostapd no arranca con él).
+    let mut wide = cfg.dedicated;
+    let start = |channel: u32,
+                 wide: bool,
+                 generation: u32,
+                 child: &mut Option<Child>|
+     -> Result<(), String> {
         stop_hostapd(child);
-        if run(&tools.iw, &["phy"]).is_ok_and(|phy| shared::channel_no_ir(&phy, channel)) {
-            return Err(shared::no_ir_error(channel));
+        if cfg.dedicated {
+            prepare_dedicated(&tools, &cfg.base_iface)?;
+        } else {
+            if shared::channel_no_ir(&phy_info(&tools, &cfg.base_iface), channel) {
+                return Err(shared::no_ir_error(channel));
+            }
+            create_iface(&tools, &cfg.base_iface)?;
         }
-        create_iface(&tools, &cfg.base_iface)?;
-        let conf = write_config(&cfg, channel)?;
+        let extra = if wide {
+            shared::wide_config(&phy_info(&tools, &cfg.base_iface), channel)
+        } else {
+            String::new()
+        };
+        let conf = write_config(&cfg, &ap, channel, country.as_deref(), &extra)?;
         *child = Some(start_hostapd(&tools, &conf, generation, &tx)?);
         Ok(())
     };
-    if let Err(err) = start(channel, generation, &mut child) {
+    if let Err(err) = start(channel, wide, generation, &mut child) {
         say(&format!("error {err}"));
-        cleanup(&tools, &mut child);
+        cleanup(&tools, &cfg, &mut child);
         close_firewall(&tools, firewall);
         std::process::exit(1);
     }
@@ -398,12 +503,12 @@ fn main() {
                     say(&format!("ready {channel} {}", shared::band(channel).1));
                 } else if line.contains("AP-STA-CONNECTED") || line.contains("AP-STA-DISCONNECTED")
                 {
-                    let n = stations(&tools);
+                    let n = stations(&tools, &ap);
                     if n != clients {
                         clients = n;
                         say(&format!("clients {n}"));
                     }
-                } else if !ready
+                } else if !(ready || cfg.dedicated && channel > 14)
                     && (line.contains("Could not")
                         || line.contains("Failed")
                         || line.contains("failed"))
@@ -411,23 +516,42 @@ fn main() {
                     say(&format!("error hostapd: {}", line.trim()));
                 }
             }
+            Event::HostapdExited(_) if cfg.dedicated && !ready && channel > 14 => {
+                // Algunos adaptadores no levantan el AP con canal ancho, o en
+                // 5 GHz aunque la radio diga que puede: primero a 20 MHz,
+                // luego en 2,4 GHz.
+                if wide {
+                    wide = false;
+                } else {
+                    channel = shared::FALLBACK_CHANNEL;
+                }
+                generation += 1;
+                if let Err(err) = start(channel, wide, generation, &mut child) {
+                    say(&format!("error {err}"));
+                    break;
+                }
+            }
             Event::HostapdExited(_) => {
                 say("error hostapd se detuvo (¿la tarjeta no admite AP en este canal?)");
                 break;
             }
             Event::Tick => {
-                let now = current_channel(&tools, &cfg.base_iface);
+                let now = if cfg.dedicated {
+                    channel
+                } else {
+                    current_channel(&tools, &cfg.base_iface)
+                };
                 if ready && now != channel {
                     // La Wi-Fi del PC se movió: el AP tiene que seguirla.
                     channel = now;
                     ready = false;
                     generation += 1;
-                    if let Err(err) = start(channel, generation, &mut child) {
+                    if let Err(err) = start(channel, wide, generation, &mut child) {
                         say(&format!("error {err}"));
                         break;
                     }
                 } else if ready {
-                    let n = stations(&tools);
+                    let n = stations(&tools, &ap);
                     if n != clients {
                         clients = n;
                         say(&format!("clients {n}"));
@@ -436,6 +560,6 @@ fn main() {
             }
         }
     }
-    cleanup(&tools, &mut child);
+    cleanup(&tools, &cfg, &mut child);
     close_firewall(&tools, firewall);
 }

@@ -292,10 +292,15 @@ llamada); con el teléfono y el PC en la misma Wi-Fi, a 48 kHz.
 
 Ejecuta `kushare doctor` (sección *Compartir internet*). Lo habitual:
 
-- **«la Wi-Fi del PC está en el canal N, donde esta tarjeta no puede emitir»**: la red del teléfono tiene que ir en el mismo canal que la del PC, y en ese la tarjeta no puede ser punto de acceso. Si tu red tiene otra antena en un canal válido, kushare se pasa sola a ella (ajuste `hotspot-auto-antenna`; si lo apagas, lo ofrece con «Usar la antena del canal…» en la GUI, `A` en la TUI o `kushare hotspot on --switch-antenna`): la Wi-Fi del PC se queda en ella mientras la red esté encendida y al apagarla vuelve a como estaba. Si no hay ninguna, conecta el PC a otra red o usa un adaptador Wi-Fi USB.
+- **«la Wi-Fi del PC está en el canal N, donde esta tarjeta no puede emitir»**: la red del teléfono tiene que ir en el mismo canal que la del PC, y en ese la tarjeta no puede ser punto de acceso. Si tu red tiene otra antena en un canal válido, kushare se pasa sola a ella (ajuste `hotspot-auto-antenna`; si lo apagas, lo ofrece con «Usar la antena del canal…» en la GUI, `A` en la TUI o `kushare hotspot on --switch-antenna`): la Wi-Fi del PC se queda en ella mientras la red esté encendida y al apagarla vuelve a como estaba. Si no hay ninguna, conecta el PC a otra red o usa un adaptador Wi-Fi USB: con uno libre la red va entera en él, en su propio canal (`kushare hotspot adapter`).
+- **Con un adaptador USB, «no admite modo punto de acceso»**: `iw list` debe mostrar `AP` en *Supported interface modes*; si no, ese adaptador no sirve para la red (sí para conectarse).
 - **«se canceló la autorización»**: cerraste el diálogo de polkit. Vuelve a encenderla y escribe tu contraseña.
 - **Falta `hostapd` o el ayudante**: instala `hostapd` y reinstala el paquete de kushare.
 - **El teléfono se conecta y la Wi-Fi del PC se cae**: el teléfono usa la misma MAC que el PC (pasa si clonaste la MAC del teléfono en el PC para una red con registro). kushare rechaza a ese cliente; en el teléfono pon *Privacidad → MAC aleatoria* para esa red.
+
+## Tengo dos adaptadores Bluetooth y kushare usa el que no quiero
+
+`kushare bt-adapter` muestra cuál usa (▶). Elige otro con `kushare bt-adapter usb` (o `hci1`, su MAC, o `auto`), o en *Ajustes → Adaptador Bluetooth*. El teléfono tiene que estar vinculado por Bluetooth con el adaptador nuevo: los vínculos son de cada adaptador. Para vincularlo: `bluetoothctl`, `select <MAC del adaptador>`, `discoverable on`, y vincula desde el teléfono; luego `kushare pair <MAC del teléfono>` si el enlace no se rehace solo.
 
 ## El internet por cable USB no arranca
 

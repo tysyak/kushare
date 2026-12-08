@@ -26,6 +26,10 @@ pub struct HelperConfig {
     /// puede conectarse al PC por esta red. 0 = no tocar el cortafuegos.
     #[serde(default)]
     pub link_port: u16,
+    /// `base_iface` es un adaptador libre (p. ej. un dongle USB) que se usa
+    /// entero como punto de acceso: canal propio, sin interfaz virtual.
+    #[serde(default)]
+    pub dedicated: bool,
 }
 
 impl HelperConfig {
@@ -146,8 +150,10 @@ pub fn band(channel: u32) -> (&'static str, &'static str) {
     }
 }
 
-/// Si `iw phy` marca `channel` como «no IR»: la tarjeta no puede emitir ahí
-/// por su cuenta (normativa), así que no puede ser punto de acceso en él.
+/// Si `iw phy <phy> info` marca `channel` como «no IR»: la tarjeta no puede
+/// emitir ahí por su cuenta (normativa), así que no puede ser punto de
+/// acceso en él. Hay que pasarle la salida de UNA radio: con varias
+/// tarjetas, `iw phy` a secas mezcla sus canales.
 pub fn channel_no_ir(iw_phy: &str, channel: u32) -> bool {
     let tag = format!("[{channel}]");
     iw_phy
@@ -162,6 +168,86 @@ pub fn no_ir_error(channel: u32) -> String {
         "la Wi-Fi del PC está en el canal {channel}, donde esta tarjeta no puede emitir: \
          conéctala a un punto de acceso en otro canal (2,4 GHz, o 5 GHz 149–165) o usa un adaptador Wi-Fi USB"
     )
+}
+
+/// Si la radio tiene `channel` y puede ser punto de acceso en él (sin «no
+/// IR», ni desactivado, ni detección de radar).
+pub fn channel_usable(iw_phy: &str, channel: u32) -> bool {
+    let tag = format!("[{channel}]");
+    let mut lines = iw_phy
+        .lines()
+        .filter(|l| l.contains("MHz") && l.contains(&tag))
+        .peekable();
+    lines.peek().is_some()
+        && lines.all(|l| {
+            !l.contains("no IR") && !l.contains("disabled") && !l.contains("radar detection")
+        })
+}
+
+/// Canal para un adaptador dedicado: 5 GHz si se puede (más rápido y menos
+/// saturado), si no 2,4 GHz.
+pub fn dedicated_channel(iw_phy: &str) -> u32 {
+    [149, 153, 157, 161, 36, 40, 44, 48, 6, 1, 11]
+        .into_iter()
+        .find(|&c| channel_usable(iw_phy, c))
+        .unwrap_or(FALLBACK_CHANNEL)
+}
+
+/// Líneas de hostapd para usar más ancho de canal en 5 GHz con un adaptador
+/// dedicado: 80 MHz (VHT) si la radio lo admite y los 4 canales del bloque
+/// valen, si no 40 MHz con la pareja, si no nada (20 MHz).
+pub fn wide_config(iw_phy: &str, channel: u32) -> String {
+    if channel <= 14 {
+        return String::new();
+    }
+    // Bloques de 80 MHz: 36–48 (centro 42), 52–64 (58), 100–112 (106),
+    // 116–128 (122), 132–144 (138), 149–161 (155).
+    let first = match channel {
+        36..=48 => 36,
+        52..=64 => 52,
+        100..=112 => 100,
+        116..=128 => 116,
+        132..=144 => 132,
+        149..=161 => 149,
+        _ => return String::new(),
+    };
+    // Pareja de 40 MHz: la de abajo va con HT40+, la de arriba con HT40-.
+    let upper = (channel - first) % 8 == 4;
+    let partner = if upper { channel - 4 } else { channel + 4 };
+    if !channel_usable(iw_phy, partner) {
+        return String::new();
+    }
+    let ht = format!(
+        "ht_capab=[{}][SHORT-GI-20][SHORT-GI-40]\n",
+        if upper { "HT40-" } else { "HT40+" }
+    );
+    let vht = iw_phy.contains("VHT Capabilities")
+        && (0..4).all(|i| channel_usable(iw_phy, first + 4 * i));
+    if vht {
+        let sgi = if iw_phy.contains("short GI (80 MHz)") {
+            "vht_capab=[SHORT-GI-80]\n"
+        } else {
+            ""
+        };
+        format!(
+            "{ht}{sgi}vht_oper_chwidth=1\nvht_oper_centr_freq_seg0_idx={}\n",
+            first + 6
+        )
+    } else {
+        ht
+    }
+}
+
+/// País que conoce alguna radio (`iw reg get`), para que un adaptador USB
+/// en el dominio «00» (mundial: 5 GHz solo escucha) pueda emitir en 5 GHz.
+pub fn known_country(iw_reg_get: &str) -> Option<String> {
+    iw_reg_get
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("country "))
+        .filter_map(|rest| rest.split(':').next())
+        .map(str::trim)
+        .find(|cc| cc.len() == 2 && *cc != "00" && cc.bytes().all(|b| b.is_ascii_uppercase()))
+        .map(str::to_string)
 }
 
 /// Canal si el PC no está conectado por Wi-Fi: en 2,4 GHz, porque en 5 GHz
@@ -222,6 +308,48 @@ mod tests {
         assert!(validate_iface("wlp0s20f3").is_ok());
         assert!(validate_iface("wlan0;rm").is_err());
         assert!(validate_iface("../x").is_err());
+    }
+
+    #[test]
+    fn dedicated_channel_is_picked_per_radio() {
+        // `iw phy phy2 info` de un RTL8822BU y de un AX201 (5 GHz «no IR»).
+        let usb = "\t\t\t* 2412.0 MHz [1] (20.0 dBm)\n\t\t\t* 2437.0 MHz [6] (20.0 dBm)\n\t\t\t* 5180.0 MHz [36] (20.0 dBm)\n\t\t\t* 5260.0 MHz [52] (20.0 dBm) (no IR, radar detection)\n\t\t\t* 5745.0 MHz [149] (20.0 dBm)\n";
+        let ax = "\t\t\t* 2437.0 MHz [6] (22.0 dBm)\n\t\t\t* 5180.0 MHz [36] (22.0 dBm) (no IR)\n\t\t\t* 5745.0 MHz [149] (22.0 dBm) (no IR)\n";
+        assert_eq!(dedicated_channel(usb), 149);
+        assert_eq!(dedicated_channel(ax), 6);
+        assert!(!channel_usable(usb, 52));
+        assert!(!channel_usable(usb, 165), "canal que la radio no tiene");
+        assert!(channel_no_ir(ax, 36) && !channel_no_ir(usb, 36));
+        assert_eq!(dedicated_channel(""), FALLBACK_CHANNEL);
+    }
+
+    #[test]
+    fn wide_channels() {
+        let ch =
+            |c: u32, extra: &str| format!("\t\t\t* {} MHz [{c}] (20.0 dBm){extra}\n", 5000 + 5 * c);
+        let mut phy = String::from("\t\tVHT Capabilities (0x03d071b2):\n\t\t\tshort GI (80 MHz)\n");
+        for c in [149, 153, 157, 161] {
+            phy.push_str(&ch(c, ""));
+        }
+        let w = wide_config(&phy, 149);
+        assert!(w.contains("[HT40+]") && w.contains("vht_oper_chwidth=1"));
+        assert!(w.contains("vht_oper_centr_freq_seg0_idx=155") && w.contains("SHORT-GI-80"));
+        assert!(wide_config(&phy, 153).contains("[HT40-]"));
+        // Sin el 161: solo 40 MHz (149+153).
+        let no161 = phy.replace(&ch(161, ""), &ch(161, " (no IR)"));
+        let w = wide_config(&no161, 149);
+        assert!(w.contains("[HT40+]") && !w.contains("vht_oper"));
+        // Sin pareja (el 157 no vale): 161 a 20 MHz.
+        let no157 = phy.replace(&ch(157, ""), &ch(157, " (no IR)"));
+        assert_eq!(wide_config(&no157, 161), "");
+        assert_eq!(wide_config(&phy, 6), "");
+    }
+
+    #[test]
+    fn country_comes_from_any_radio() {
+        let reg = "global\ncountry 00: DFS-UNSET\n\t(2402 - 2472 @ 40)\n\nphy#0 (self-managed)\ncountry MX: DFS-UNSET\n";
+        assert_eq!(known_country(reg).as_deref(), Some("MX"));
+        assert_eq!(known_country("global\ncountry 00: DFS-UNSET\n"), None);
     }
 
     #[test]

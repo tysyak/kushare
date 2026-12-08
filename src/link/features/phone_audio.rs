@@ -21,7 +21,9 @@ pub async fn phone_audio(address: &str, enable: bool) -> anyhow::Result<Vec<&'st
         .parse()
         .map_err(|_| anyhow::anyhow!("dirección Bluetooth inválida: {address}"))?;
     let session = bluer::Session::new().await?;
-    let device = session.default_adapter().await?.device(address)?;
+    let device = kushare_transfer::bt::adapter(&session)
+        .await?
+        .device(address)?;
     if enable && !device.is_paired().await.unwrap_or(false) {
         anyhow::bail!("el teléfono no está vinculado por Bluetooth con este PC");
     }
