@@ -268,6 +268,18 @@ to the PC, which routes it through a
 .B kshusb0
 tunnel created by NetworkManager (NAT and DNS, no root). Requires USB
 debugging enabled and the PC authorized.
+.TP
+.BR plugins " [" list " | " show " \fIID\fR | " on " \fIID\fR | " off " \fIID\fR | " action " \fIID CARD ACTION\fR]"
+Plugins: features that are not part of the base install. PC plugins are
+installed separately (one package per plugin) in
+.I /usr/lib/kushare/plugins/
+or
+.IR ~/.local/share/kushare/plugins/ ;
+phone plugins (e.g. the IQOS, in the app's Settings → Plugins) show up with id
+.IR DEVICE / ID ,
+are turned on on the phone and their buttons travel over the link.
+.B show
+prints the cards with their button ids.
 .SS This PC
 .TP
 .BR bt\-adapter " [\fIADAPTER\fR | " auto ]
@@ -323,6 +335,9 @@ downloads it and verifies it against
 .TP
 .I ~/.local/share/kushare/
 Clipboard and QR history.
+.TP
+.I ~/.config/kushare/plugins.toml
+PC plugins turned on or off.
 .TP
 .I ~/.config/kushare/hotspot.toml
 Name and password of the "Share internet" network (readable only by the

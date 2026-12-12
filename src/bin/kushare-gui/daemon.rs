@@ -132,6 +132,8 @@ pub enum Event {
     QrChanged,
     /// Cambió el estado o la configuración de «Compartir internet».
     HotspotChanged,
+    /// Cambió el estado o las tarjetas de algún plugin.
+    PluginsChanged,
     PairingRequested {
         id: String,
         name: String,
@@ -166,6 +168,7 @@ pub fn events() -> Subscription<Event> {
                     Ok(mut qr_changed),
                     Ok(mut hotspot_changed),
                     Ok(mut usbnet_changed),
+                    Ok(mut plugins_changed),
                     Ok(mut owner),
                 ) = (
                     daemon.receive_pairing_requested().await,
@@ -179,6 +182,7 @@ pub fn events() -> Subscription<Event> {
                     daemon.receive_qr_changed().await,
                     daemon.receive_hotspot_changed().await,
                     daemon.receive_usbnet_changed().await,
+                    daemon.receive_plugins_changed().await,
                     daemon.inner().receive_owner_changed().await,
                 )
                 else {
@@ -214,6 +218,7 @@ pub fn events() -> Subscription<Event> {
                         Some(_) = qr_changed.next() => Event::QrChanged,
                         Some(_) = hotspot_changed.next() => Event::HotspotChanged,
                         Some(_) = usbnet_changed.next() => Event::HotspotChanged,
+                        Some(_) = plugins_changed.next() => Event::PluginsChanged,
                         Some(new_owner) = owner.next() => {
                             if new_owner.is_none() {
                                 break; // el daemon se cerró

@@ -103,12 +103,17 @@ fn block(title: &str) -> Block<'_> {
 }
 
 fn draw_tabs(frame: &mut Frame, area: Rect, app: &App) {
-    let titles: Vec<Line> = Tab::ALL
+    let tabs = app.tabs();
+    let titles: Vec<Line> = tabs
         .iter()
         .enumerate()
-        .map(|(i, tab)| Line::from(format!("{} {}", (i + 1) % 10, tab.label())))
+        .map(|(i, tab)| match tab {
+            // Sin número: se llega con Tab/flechas.
+            Tab::Plugins => Line::from(tab.label()),
+            _ => Line::from(format!("{} {}", (i + 1) % 10, tab.label())),
+        })
         .collect();
-    let selected = Tab::ALL.iter().position(|t| *t == app.tab).unwrap_or(0);
+    let selected = tabs.iter().position(|t| *t == app.tab).unwrap_or(0);
     let tabs = Tabs::new(titles)
         .select(selected)
         .block(block("ku"))
@@ -322,7 +327,10 @@ fn draw_page(frame: &mut Frame, area: Rect, app: &App) {
         frame.render_widget(p, area);
         return;
     }
-    let needs_phone = !matches!(app.tab, Tab::Home | Tab::Devices | Tab::Clipboard | Tab::Qr);
+    let needs_phone = !matches!(
+        app.tab,
+        Tab::Home | Tab::Devices | Tab::Clipboard | Tab::Qr | Tab::Plugins
+    );
     if needs_phone && app.phone().is_none() {
         let p = Paragraph::new(vec![
             Line::from(t("gui.phone.none").to_string()).bold(),
@@ -343,6 +351,7 @@ fn draw_page(frame: &mut Frame, area: Rect, app: &App) {
         Tab::Send => draw_send(frame, area, app),
         Tab::Camera => draw_camera(frame, area, app),
         Tab::Qr => draw_qr(frame, area, app),
+        Tab::Plugins => draw_plugins(frame, area, app),
     }
 }
 
@@ -407,6 +416,16 @@ fn draw_phone(frame: &mut Frame, area: Rect, app: &App) {
                     "{} {name}",
                     if *active { "●" } else { "○" }
                 )));
+            }
+        }
+    }
+    // Plugins del teléfono (p. ej. el IQOS).
+    if let Some(phone) = app.phone() {
+        let prefix = format!("{}/", phone.0);
+        for p in app.plugins.iter().filter(|p| p.id.starts_with(&prefix)) {
+            for card in &p.cards {
+                lines.push(Line::from(""));
+                lines.extend(card_lines(card, &mut Vec::new()));
             }
         }
     }
@@ -805,6 +824,102 @@ fn draw_qr(frame: &mut Frame, area: Rect, app: &App) {
             inner,
         );
     }
+}
+
+/// Líneas de una tarjeta de plugin; las etiquetas de sus botones van a
+/// `buttons`.
+fn card_lines(card: &kushare_plugin::Card, buttons: &mut Vec<String>) -> Vec<Line<'static>> {
+    use kushare_plugin::Widget;
+    let mut lines = Vec::new();
+    let mut title = card.title.clone();
+    if !card.subtitle.is_empty() {
+        title.push_str(&format!(" · {}", card.subtitle));
+    }
+    let style = if card.available {
+        Style::default()
+    } else {
+        Style::default().fg(DIM)
+    };
+    lines.push(Line::from(format!("  ▸ {title}")).style(style.bold()));
+    for w in &card.widgets {
+        match w {
+            Widget::Value { label, text } => {
+                lines.push(Line::from(format!("      {label}: {text}")).style(style))
+            }
+            Widget::Gauge {
+                label,
+                percent,
+                text,
+            } => {
+                let filled = usize::from(*percent) / 10;
+                let extra = if text.is_empty() {
+                    String::new()
+                } else {
+                    format!(" · {text}")
+                };
+                lines.push(
+                    Line::from(format!(
+                        "      {label}: {}{} {percent} %{extra}",
+                        "█".repeat(filled),
+                        "░".repeat(10 - filled)
+                    ))
+                    .style(style),
+                );
+            }
+            Widget::Status { label, ok, text } => lines.push(
+                Line::from(format!(
+                    "      {label}: {} {text}",
+                    if *ok { "✓" } else { "✗" }
+                ))
+                .style(style),
+            ),
+            Widget::Button { label, .. } => buttons.push(label.clone()),
+            Widget::Unknown => {}
+        }
+    }
+    lines
+}
+
+fn draw_plugins(frame: &mut Frame, area: Rect, app: &App) {
+    let mut items: Vec<ListItem> = Vec::new();
+    for p in app.local_plugins() {
+        let state = match (p.enabled, p.running) {
+            (false, _) => t("gui.plugins.disabled").to_string(),
+            (true, true) => t("gui.plugins.running").to_string(),
+            (true, false) if !p.error.is_empty() => {
+                tf("gui.plugins.stopped", &[("error", &p.error)])
+            }
+            (true, false) => t("gui.plugins.starting").to_string(),
+        };
+        let mark = if p.enabled { "●" } else { "○" };
+        let mut lines = vec![Line::from(vec![
+            Span::raw(format!("{mark} ")).fg(ACCENT),
+            Span::raw(p.name.clone()).bold(),
+            Span::raw(format!(" · {state}")).fg(DIM),
+        ])];
+        let mut buttons = Vec::new();
+        for card in &p.cards {
+            lines.extend(card_lines(card, &mut buttons));
+        }
+        items.push(ListItem::new(lines));
+        for label in buttons {
+            items.push(ListItem::new(
+                Line::from(format!("      [ {label} ]")).fg(ACCENT),
+            ));
+        }
+    }
+    let mut state = ListState::default();
+    if !items.is_empty() {
+        state.select(Some(app.sel("plugins")));
+    }
+    let title = format!("{} · {}", t("gui.nav.plugins"), t("tui.keys_plugins"));
+    frame.render_stateful_widget(
+        List::new(items)
+            .block(block(&title))
+            .highlight_style(Style::default().bg(Color::Rgb(0x3A, 0x22, 0x4A))),
+        area,
+        &mut state,
+    );
 }
 
 // --- Pie: entrada de texto, aviso o ayuda --------------------------------------

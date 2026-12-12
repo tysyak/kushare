@@ -6,6 +6,13 @@ Todos los cambios notables de kushare (cliente de escritorio). Formato basado en
 
 ## [Sin publicar]
 
+## [0.9.0] - 2026-12-11
+
+### Añadido
+- **Plugins**: funciones que no vienen en la instalación base. Un plugin del PC es un programa aparte con un manifiesto `plugin.toml`, en `/usr/lib/kushare/plugins/<id>/` o `~/.local/share/kushare/plugins/<id>/`, que habla con el daemon por JSON (crate `kushare-plugin`) y describe tarjetas con valores, barras, estados y botones; el daemon lo arranca, lo vuelve a arrancar si se cae y guarda si está activado (`~/.config/kushare/plugins.toml`). Se ven y se controlan con `kushare plugins [list|show|on|off|action]`, la página *Plugins* de la GUI y la pestaña *Plugins* de la TUI (solo salen si hay alguno instalado). Ejemplo para quien quiera escribir uno: `plugins/demo`.
+- **Plugins del teléfono**: los plugins de la app de Android llegan por el enlace y se ven en la página *Teléfono* de la GUI (y en la pestaña *Teléfono* de la TUI, y en `kushare plugins` con id `<teléfono>/<id>`); sus botones se mandan al teléfono. El primero es el **IQOS ILUMA**: batería del cargador y del holder, voltaje, usos, días de uso, firmware, modelo, ajustes y «Buscar mi IQOS». Necesita kushare-android 0.9.0.
+- Los plugins del PC también se ven en el teléfono (*Dispositivos → Del PC*).
+
 ## [0.8.8] - 2026-12-08
 
 ### Añadido

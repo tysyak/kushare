@@ -26,6 +26,8 @@ pub enum Tab {
     Send,
     Camera,
     Qr,
+    /// Solo sale si hay plugins instalados.
+    Plugins,
 }
 
 impl Tab {
@@ -54,6 +56,7 @@ impl Tab {
             Tab::Send => t("gui.nav.send"),
             Tab::Camera => t("gui.nav.camera"),
             Tab::Qr => t("gui.camera.qr_title"),
+            Tab::Plugins => t("gui.nav.plugins"),
         }
     }
 
@@ -69,9 +72,22 @@ impl Tab {
             "send" => Tab::Send,
             "camera" => Tab::Camera,
             "qr" => Tab::Qr,
+            "plugins" => Tab::Plugins,
             _ => return None,
         })
     }
+}
+
+/// Fila seleccionable de la pestaña *Plugins*: el plugin (Enter lo activa o
+/// desactiva) o uno de sus botones (Enter lo pulsa).
+#[derive(Debug, Clone, PartialEq)]
+pub enum PluginRow {
+    Plugin(String, bool),
+    Button {
+        plugin: String,
+        card: String,
+        action: String,
+    },
 }
 
 /// Qué se está escribiendo en la línea de entrada.
@@ -115,6 +131,8 @@ pub enum Ev {
     Cameras(Result<Vec<CameraRow>, String>),
     Webcam(WebcamRow, MicRow),
     Qr(Vec<QrRow>),
+    PluginsChanged,
+    Plugins(Vec<kushare_plugin::PluginInfo>),
     Snapshot {
         name: String,
         peers: Vec<PeerRow>,
@@ -155,6 +173,7 @@ pub struct App {
     /// Desde cuándo hay una llamada activa (contador de la barra).
     pub call_since: Option<Instant>,
     pub qr: Vec<QrRow>,
+    pub plugins: Vec<kushare_plugin::PluginInfo>,
     /// «Compartir internet»: estado y QR ya dibujado (líneas Unicode).
     pub hotspot: HotspotRow,
     pub hotspot_qr: Vec<String>,
@@ -203,6 +222,7 @@ impl App {
             tones: String::new(),
             call_since: None,
             qr: Vec::new(),
+            plugins: Vec::new(),
             hotspot: Default::default(),
             hotspot_qr: Vec::new(),
             usb: Default::default(),
@@ -350,6 +370,52 @@ impl App {
             .is_some_and(|st| matches!(st.2.0.as_str(), "active" | "dialing" | "offhook"))
     }
 
+    fn load_plugins(&self) {
+        self.spawn(|d| async move {
+            Ev::Plugins(
+                d.plugins()
+                    .await
+                    .ok()
+                    .and_then(|json| serde_json::from_str(&json).ok())
+                    .unwrap_or_default(),
+            )
+        });
+    }
+
+    /// Pestañas visibles (*Plugins* solo con alguno instalado).
+    pub fn tabs(&self) -> Vec<Tab> {
+        let mut tabs = Tab::ALL.to_vec();
+        if self.local_plugins().next().is_some() {
+            tabs.push(Tab::Plugins);
+        }
+        tabs
+    }
+
+    /// Plugins de este PC (los del teléfono salen en su pestaña).
+    pub fn local_plugins(&self) -> impl Iterator<Item = &kushare_plugin::PluginInfo> {
+        self.plugins.iter().filter(|p| p.device.is_empty())
+    }
+
+    /// Filas seleccionables de la pestaña *Plugins*, en el orden en que se dibujan.
+    pub fn plugin_rows(&self) -> Vec<PluginRow> {
+        let mut rows = Vec::new();
+        for p in self.local_plugins() {
+            rows.push(PluginRow::Plugin(p.id.clone(), p.enabled));
+            for card in &p.cards {
+                for w in &card.widgets {
+                    if let kushare_plugin::Widget::Button { id, .. } = w {
+                        rows.push(PluginRow::Button {
+                            plugin: p.id.clone(),
+                            card: card.id.clone(),
+                            action: id.clone(),
+                        });
+                    }
+                }
+            }
+        }
+        rows
+    }
+
     fn load_qr(&self) {
         self.spawn(|d| async move { Ev::Qr(d.qr_history().await.unwrap_or_default()) });
     }
@@ -402,6 +468,7 @@ impl App {
                 self.connected = true;
                 self.refresh();
                 self.load_hotspot();
+                self.load_plugins();
             }
             Ev::Disconnected => {
                 self.connected = false;
@@ -429,6 +496,13 @@ impl App {
                 }
             }
             Ev::QrChanged => self.load_qr(),
+            Ev::PluginsChanged => self.load_plugins(),
+            Ev::Plugins(list) => {
+                self.plugins = list;
+                if self.plugins.is_empty() && self.tab == Tab::Plugins {
+                    self.tab = Tab::Home;
+                }
+            }
             Ev::HotspotChanged => self.load_hotspot(),
             Ev::Usb(row) => {
                 if self.usb.1 && !row.1 && !row.0 && !row.4.is_empty() {
@@ -621,9 +695,10 @@ impl App {
     }
 
     fn switch(&mut self, step: isize) {
-        let i = Tab::ALL.iter().position(|t| *t == self.tab).unwrap_or(0) as isize;
-        let n = Tab::ALL.len() as isize;
-        self.go(Tab::ALL[((i + step).rem_euclid(n)) as usize]);
+        let tabs = self.tabs();
+        let i = tabs.iter().position(|t| *t == self.tab).unwrap_or(0) as isize;
+        let n = tabs.len() as isize;
+        self.go(tabs[((i + step).rem_euclid(n)) as usize]);
     }
 
     fn go(&mut self, tab: Tab) {
@@ -644,6 +719,7 @@ impl App {
             Tab::Devices => ("devices", self.peers.len()),
             Tab::Camera => ("cameras", self.cameras.len()),
             Tab::Qr => ("qr", self.qr.len()),
+            Tab::Plugins => ("plugins", self.plugin_rows().len()),
             _ => return None,
         })
     }
@@ -677,6 +753,33 @@ impl App {
     fn on_tab_key(&mut self, key: KeyEvent) {
         let code = key.code;
         match self.tab {
+            Tab::Plugins if code == KeyCode::Enter => {
+                let Some(row) = self.plugin_rows().get(self.sel("plugins")).cloned() else {
+                    return;
+                };
+                match row {
+                    PluginRow::Plugin(id, enabled) => self.spawn(move |d| async move {
+                        Ev::Done(
+                            d.plugin_set_enabled(&id, !enabled)
+                                .await
+                                .map(|_| String::new())
+                                .map_err(err_text),
+                        )
+                    }),
+                    PluginRow::Button {
+                        plugin,
+                        card,
+                        action,
+                    } => self.spawn(move |d| async move {
+                        Ev::Done(
+                            d.plugin_action(&plugin, &card, &action)
+                                .await
+                                .map(|_| String::new())
+                                .map_err(err_text),
+                        )
+                    }),
+                }
+            }
             Tab::Phone => match code {
                 KeyCode::Char('n') => self.ringer("normal"),
                 KeyCode::Char('v') => self.ringer("vibrate"),
@@ -971,7 +1074,7 @@ impl App {
                     _ => {}
                 }
             }
-            Tab::Home => {}
+            Tab::Home | Tab::Plugins => {}
         }
     }
 
@@ -1140,6 +1243,7 @@ pub async fn daemon_events(tx: mpsc::UnboundedSender<Ev>) {
             Ok(mut qr),
             Ok(mut hotspot),
             Ok(mut usbnet),
+            Ok(mut plugins),
             Ok(mut owner),
         ) = (
             daemon.receive_peers_changed().await,
@@ -1150,6 +1254,7 @@ pub async fn daemon_events(tx: mpsc::UnboundedSender<Ev>) {
             daemon.receive_qr_changed().await,
             daemon.receive_hotspot_changed().await,
             daemon.receive_usbnet_changed().await,
+            daemon.receive_plugins_changed().await,
             daemon.inner().receive_owner_changed().await,
         )
         else {
@@ -1181,6 +1286,7 @@ pub async fn daemon_events(tx: mpsc::UnboundedSender<Ev>) {
                 Some(_) = qr.next() => Ev::QrChanged,
                 Some(_) = hotspot.next() => Ev::HotspotChanged,
                 Some(_) = usbnet.next() => Ev::HotspotChanged,
+                Some(_) = plugins.next() => Ev::PluginsChanged,
                 Some(new_owner) = owner.next() => {
                     if new_owner.is_none() {
                         break;

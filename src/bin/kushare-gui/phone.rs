@@ -491,6 +491,15 @@ impl App {
             }
         }
 
+        // Plugins del teléfono (p. ej. el IQOS que lee por Bluetooth).
+        let plugins = self.phone_plugins(c, &p.id);
+        if !plugins.is_empty() {
+            body = body.push(self.section(c, t("gui.nav.plugins")));
+            for card in plugins {
+                body = body.push(card);
+            }
+        }
+
         container(body)
             .padding(26)
             .width(Length::Fill)

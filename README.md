@@ -221,6 +221,20 @@ En la GUI está en *Ajustes → Compartir internet* (con el QR y «Enviar al tel
 - Con firewalld, mientras la red está encendida se abren en su zona (solo en tiempo de ejecución, sin tocar la configuración permanente) el puerto del enlace y mDNS.
 - Compartir la conexión de una red ajena (trabajo, universidad) puede ir contra sus normas: es decisión tuya.
 
+## Plugins
+
+Funciones que **no vienen en la instalación base**:
+
+```sh
+kushare plugins                 # lista, con sus tarjetas
+kushare plugins show <id>       # tarjetas con los ids de sus botones
+kushare plugins on|off <id>
+kushare plugins action <id> <tarjeta> <botón>
+```
+
+- **Del PC**: un programa aparte por plugin, instalado en `/usr/lib/kushare/plugins/<id>/` (o `~/.local/share/kushare/plugins/<id>/`) con su `plugin.toml`. Habla con el daemon por JSON en stdin/stdout (crate `crates/kushare-plugin`, con un pequeño SDK) y describe tarjetas: valores, barras, estados y botones; GUI (página *Plugins*), TUI, CLI y el teléfono las dibujan sin código propio de cada plugin. Ejemplo: `plugins/demo`. Para probar sin instalar: `KUSHARE_PLUGIN_DIRS=<carpeta>`.
+- **Del teléfono**: los plugins de la app (p. ej. el **IQOS ILUMA**, que el teléfono lee por Bluetooth) llegan por el enlace y salen en la página *Teléfono* (id `<teléfono>/<id>` en la CLI). Se activan en el teléfono.
+
 ## Traducir
 
 Los textos de la GUI, la bandeja y los avisos del daemon están en

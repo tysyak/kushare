@@ -261,10 +261,12 @@ impl DaemonApi {
         tracing::info!("cierre pedido por D-Bus");
         let hotspot = self.link.hotspot.clone();
         let usbnet = self.link.usbnet.clone();
+        let plugins = self.link.plugins.clone();
         tokio::spawn(async move {
             // Dejar que la respuesta D-Bus salga antes de terminar.
             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
             usbnet.stop().await;
+            plugins.stop_all().await;
             // La red compartida: que el ayudante la desmonte y quitar el
             // puente de NetworkManager.
             hotspot.stop().await;
@@ -585,6 +587,40 @@ impl DaemonApi {
 
     async fn usbnet_stop(&self) {
         self.link.usbnet.stop().await;
+    }
+
+    /// Plugins instalados con su estado y tarjetas, en JSON
+    /// (`Vec<kushare_plugin::PluginInfo>`). Vuelve a mirar las carpetas.
+    fn plugins(&self) -> fdo::Result<String> {
+        self.link.plugins.rescan();
+        serde_json::to_string(&self.link.plugins.list()).map_err(|e| failed(e.into()))
+    }
+
+    fn plugin_set_enabled(&self, id: &str, enabled: bool) -> fdo::Result<()> {
+        self.link.plugins.set_enabled(id, enabled).map_err(failed)
+    }
+
+    fn plugin_action(&self, id: &str, card: &str, action: &str) -> fdo::Result<()> {
+        // Plugin del teléfono: el botón viaja por el enlace.
+        if let Some((device_id, plugin)) = kushare_plugin::PluginInfo::split_remote(id) {
+            if !self.link.manager.is_connected(device_id) {
+                return Err(fdo::Error::Failed("el teléfono no está conectado".into()));
+            }
+            self.link.manager.send_feature(
+                device_id,
+                kushare_link::pb::Feature {
+                    kind: Some(kushare_link::pb::feature::Kind::PluginAction(
+                        kushare_link::pb::PluginAction {
+                            plugin: plugin.to_string(),
+                            card: card.to_string(),
+                            action: action.to_string(),
+                        },
+                    )),
+                },
+            );
+            return Ok(());
+        }
+        self.link.plugins.action(id, card, action).map_err(failed)
     }
 
     fn usbnet_status(&self) -> kushare_dbus::UsbNetRow {
@@ -1087,6 +1123,10 @@ impl DaemonApi {
     #[zbus(signal)]
     async fn usbnet_changed(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
 
+    /// Cambió el estado o las tarjetas de algún plugin.
+    #[zbus(signal)]
+    async fn plugins_changed(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
+
     #[zbus(signal)]
     async fn phone_notifications_changed(
         emitter: &SignalEmitter<'_>,
@@ -1127,6 +1167,7 @@ pub async fn serve(link: LinkHandle) -> anyhow::Result<zbus::Connection> {
     let qr_changes = link.features.qr.subscribe();
     let hotspot_changes = link.hotspot.subscribe();
     let usbnet_changes = link.usbnet.subscribe();
+    let plugins_changes = link.plugins.subscribe();
     let connection = zbus::connection::Builder::session()?
         .serve_at(OBJECT_PATH, DaemonApi { link })?
         .build()
@@ -1173,6 +1214,18 @@ pub async fn serve(link: LinkHandle) -> anyhow::Result<zbus::Connection> {
         tokio::spawn(async move {
             while changes.changed().await.is_ok() {
                 let _ = DaemonApi::usbnet_changed(iface.signal_emitter()).await;
+            }
+        });
+    }
+    {
+        let iface = iface.clone();
+        let mut changes = plugins_changes;
+        tokio::spawn(async move {
+            // Los plugins pueden mandar estado a menudo: como mucho una señal
+            // cada 300 ms.
+            while changes.changed().await.is_ok() {
+                let _ = DaemonApi::plugins_changed(iface.signal_emitter()).await;
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
             }
         });
     }

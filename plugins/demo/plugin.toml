@@ -1,0 +1,6 @@
+id = "demo"
+name = "Demo"
+description = "Plugin de ejemplo: un contador y un botón para simular un fallo."
+icon = "info"
+exec = "../../target/debug/kushare-plugin-demo"
+enabled_by_default = true

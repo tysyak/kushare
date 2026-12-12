@@ -18,6 +18,7 @@ mod layout;
 mod notifs;
 mod panel;
 mod phone;
+mod plugins;
 mod reply;
 mod settings;
 mod sms;
@@ -166,6 +167,7 @@ enum Screen {
     Notifications,
     Clipboard,
     Camera,
+    Plugins,
     Send,
     Settings,
 }
@@ -242,6 +244,7 @@ struct App {
     notifs: notifs::NotifState,
     clip: clip::ClipState,
     camera: camera::CameraState,
+    plugins: plugins::PluginsState,
     hotspot: hotspot::HotspotState,
     viewer: Option<viewer::Viewer>,
     /// Ajustes del daemon: (nombre, activado).
@@ -392,6 +395,7 @@ enum Message {
     Notifs(notifs::Msg),
     Clip(clip::Msg),
     Camera(camera::Msg),
+    Plugins(plugins::Msg),
     Hotspot(hotspot::Msg),
     Viewer(viewer::Msg),
     /// Abrir *Mensajes* con un SMS nuevo (o la conversación) para este número.
@@ -434,6 +438,7 @@ impl App {
                 Ok("notifications") => Screen::Notifications,
                 Ok("clipboard") => Screen::Clipboard,
                 Ok("camera") => Screen::Camera,
+                Ok("plugins") => Screen::Plugins,
                 Ok("devices") => Screen::Devices,
                 Ok("settings") => Screen::Settings,
                 _ => Screen::Home,
@@ -455,6 +460,7 @@ impl App {
             notifs: Default::default(),
             clip: Default::default(),
             camera: Default::default(),
+            plugins: Default::default(),
             hotspot: Default::default(),
             viewer: None,
             daemon_settings: Vec::new(),
@@ -701,6 +707,7 @@ impl App {
                     self.refresh(),
                     self.load_settings(),
                     Task::done(Message::CheckUpdate(false)),
+                    Task::done(Message::Plugins(plugins::Msg::Load)),
                 ])
                 .chain(Task::done(Message::Navigate(screen)))
             }
@@ -721,6 +728,9 @@ impl App {
                 Task::done(Message::Notifs(notifs::Msg::Changed(peer)))
             }
             Message::Daemon(Event::QrChanged) => Task::done(Message::Camera(camera::Msg::Load)),
+            Message::Daemon(Event::PluginsChanged) => {
+                Task::done(Message::Plugins(plugins::Msg::Load))
+            }
             Message::Daemon(Event::HotspotChanged) => {
                 Task::done(Message::Hotspot(hotspot::Msg::Load))
             }
@@ -830,6 +840,7 @@ impl App {
                     }
                     Screen::Clipboard => return Task::done(Message::Clip(clip::Msg::Load)),
                     Screen::Camera => return Task::done(Message::Camera(camera::Msg::Load)),
+                    Screen::Plugins => return Task::done(Message::Plugins(plugins::Msg::Load)),
                     Screen::Phone => {
                         let mut tasks = vec![Task::done(Message::LoadLocalAudio)];
                         for p in self.phone_peers() {
@@ -1236,6 +1247,7 @@ impl App {
             Message::Notifs(m) => self.notifs_update(m),
             Message::Clip(m) => self.clip_update(m),
             Message::Camera(m) => self.camera_update(m),
+            Message::Plugins(m) => self.plugins_update(m),
             Message::Hotspot(m) => self.hotspot_update(m),
             Message::Viewer(m) => self.viewer_update(m),
             Message::Key(key) => {
@@ -1432,6 +1444,7 @@ impl App {
             Screen::Notifications => self.notifs_view(c),
             Screen::Clipboard => self.clip_view(c),
             Screen::Camera => self.camera_view(c),
+            Screen::Plugins => self.plugins_view(c),
             Screen::Send => self.send(c),
             Screen::Settings => self.settings(c),
         };
@@ -1532,12 +1545,17 @@ impl App {
             ),
             (Icon::Clipboard, t("gui.nav.clipboard"), Screen::Clipboard),
             (Icon::Camera, t("gui.nav.camera"), Screen::Camera),
+            (Icon::Apps, t("gui.nav.plugins"), Screen::Plugins),
             (Icon::Send, t("gui.nav.send"), Screen::Send),
             (Icon::Devices, t("gui.nav.devices"), Screen::Devices),
             (Icon::Settings, t("gui.nav.settings"), Screen::Settings),
         ];
         if self.layout().panel {
             items.retain(|(_, _, s)| *s != Screen::Notifications);
+        }
+        // Sin plugins instalados la página no sale.
+        if self.local_plugins().next().is_none() {
+            items.retain(|(_, _, s)| *s != Screen::Plugins);
         }
         items
     }

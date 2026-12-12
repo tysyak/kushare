@@ -241,6 +241,11 @@ pub trait Daemon {
     fn usbnet_start(&self, peer: &str) -> zbus::Result<()>;
     fn usbnet_stop(&self) -> zbus::Result<()>;
     fn usbnet_status(&self) -> zbus::Result<UsbNetRow>;
+
+    /// Plugins en JSON (`Vec<kushare_plugin::PluginInfo>`).
+    fn plugins(&self) -> zbus::Result<String>;
+    fn plugin_set_enabled(&self, id: &str, enabled: bool) -> zbus::Result<()>;
+    fn plugin_action(&self, id: &str, card: &str, action: &str) -> zbus::Result<()>;
     /// Abre el escáner de QR en el teléfono.
     fn qr_scan(&self, peer: &str) -> zbus::Result<()>;
     /// Códigos leídos, más reciente primero.
@@ -351,6 +356,9 @@ pub trait Daemon {
     /// Cambió el estado del internet por USB.
     #[zbus(signal)]
     fn usbnet_changed(&self) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    fn plugins_changed(&self) -> zbus::Result<()>;
 }
 
 /// Conecta con el daemon en el bus de sesión. Falla si no está corriendo.

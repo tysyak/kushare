@@ -225,6 +225,8 @@ message Feature {
     UsbTether usb_tether = 54;
     UsbTetherStop usb_tether_stop = 55;
     UsbTetherState usb_tether_state = 56;
+    PluginCards plugin_cards = 57;
+    PluginAction plugin_action = 58;
   }
 }
 
@@ -339,6 +341,21 @@ message UsbTetherStop {}
 message UsbTetherState {
   bool active = 1;
   string error = 2;
+}
+
+// PC → teléfono: tarjetas de los plugins del PC, en el JSON de
+// `kushare_plugin::PluginInfo` (lista; solo los activados con tarjetas).
+// Se manda al conectar y cuando cambian.
+message PluginCards {
+  string json = 1;
+}
+
+// Teléfono → PC: se pulsó el botón `action` de la tarjeta `card` del
+// plugin `plugin`.
+message PluginAction {
+  string plugin = 1;
+  string card = 2;
+  string action = 3;
 }
 
 enum Ringer {

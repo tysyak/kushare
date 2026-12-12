@@ -116,7 +116,8 @@
       "calls": "Llamadas",
       "notifications": "Notificaciones",
       "clipboard": "Portapapeles",
-      "camera": "Cámara y micrófono"
+      "camera": "Cámara y micrófono",
+      "plugins": "Plugins"
     },
     "pairing": {
       "hint": "Comprueba que el otro dispositivo muestra el mismo código",
@@ -448,6 +449,14 @@
       "auto": "Automático",
       "auto_with": "Automático ({adapter})",
       "picked": "Adaptador: {adapter}"
+    },
+    "plugins": {
+      "subtitle": "Funciones instaladas aparte",
+      "empty": "No hay plugins instalados.",
+      "disabled": "desactivado",
+      "running": "en marcha",
+      "starting": "arrancando…",
+      "stopped": "parado: {error}"
     }
   },
   "tray": {
@@ -511,6 +520,7 @@
     "keys_qr": "s escanear · Enter abrir/copiar · c copiar · g guardar · x borrar",
     "mic": "Micrófono",
     "keys_dtmf": "En llamada: 0–9 * # mandan tonos",
-    "keys_hotspot": "i encender/apagar · N nombre · P clave · G clave aleatoria · E enviar al teléfono · A usar otra antena · u internet por USB"
+    "keys_hotspot": "i encender/apagar · N nombre · P clave · G clave aleatoria · E enviar al teléfono · A usar otra antena · u internet por USB",
+    "keys_plugins": "Enter activar/desactivar o pulsar el botón"
   }
 }

@@ -185,6 +185,11 @@ pub enum LinkCommand {
         #[command(subcommand)]
         action: UsbInternetAction,
     },
+    /// Plugins (paquetes aparte, p. ej. kushare-plugin-iqos): sin argumentos los lista con sus tarjetas.
+    Plugins {
+        #[command(subcommand)]
+        action: Option<PluginsAction>,
+    },
     /// Escáner de QR del teléfono e historial de códigos leídos.
     Qr {
         #[command(subcommand)]
@@ -283,6 +288,24 @@ pub enum UsbInternetAction {
     Off,
     /// Estado y datos transferidos.
     Status,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum PluginsAction {
+    /// Lista los plugins instalados con su estado y tarjetas.
+    List,
+    /// Muestra las tarjetas de un plugin.
+    Show { id: String },
+    /// Lo activa (arranca ahora y al iniciar el daemon).
+    On { id: String },
+    /// Lo desactiva.
+    Off { id: String },
+    /// Pulsa un botón de una tarjeta (`kushare plugins show <id>` da los identificadores).
+    Action {
+        id: String,
+        card: String,
+        action: String,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -811,6 +834,7 @@ pub async fn run(command: LinkCommand) -> anyhow::Result<()> {
         },
         LinkCommand::Hotspot { action } => hotspot(&daemon, action).await?,
         LinkCommand::UsbInternet { action } => usb_internet(&daemon, action).await?,
+        LinkCommand::Plugins { action } => plugins(&daemon, action).await?,
         LinkCommand::Qr { action } => match action {
             QrAction::Scan { device } => {
                 daemon.qr_scan(&device).await?;
@@ -1223,6 +1247,107 @@ async fn print_hotspot(daemon: &DaemonProxy<'_>, qr: bool) -> anyhow::Result<()>
 }
 
 /// `kushare usb-internet …`.
+async fn plugins(daemon: &DaemonProxy<'_>, action: Option<PluginsAction>) -> anyhow::Result<()> {
+    let list = |json: String| -> anyhow::Result<Vec<kushare_plugin::PluginInfo>> {
+        Ok(serde_json::from_str(&json)?)
+    };
+    match action.unwrap_or(PluginsAction::List) {
+        PluginsAction::List => {
+            let plugins = list(daemon.plugins().await?)?;
+            if plugins.is_empty() {
+                println!(
+                    "No hay plugins instalados (se instalan aparte, p. ej. el paquete kushare-plugin-iqos)."
+                );
+            }
+            for p in &plugins {
+                print_plugin(p, false);
+            }
+        }
+        PluginsAction::Show { id } => {
+            let plugins = list(daemon.plugins().await?)?;
+            let p = plugins
+                .iter()
+                .find(|p| p.id == id)
+                .ok_or_else(|| anyhow::anyhow!("no hay ningún plugin {id:?}"))?;
+            print_plugin(p, true);
+        }
+        PluginsAction::On { id } => {
+            daemon.plugin_set_enabled(&id, true).await?;
+            println!("Plugin {id} activado.");
+        }
+        PluginsAction::Off { id } => {
+            daemon.plugin_set_enabled(&id, false).await?;
+            println!("Plugin {id} desactivado.");
+        }
+        PluginsAction::Action { id, card, action } => {
+            daemon.plugin_action(&id, &card, &action).await?;
+            println!("Hecho.");
+        }
+    }
+    Ok(())
+}
+
+fn print_plugin(p: &kushare_plugin::PluginInfo, ids: bool) {
+    use kushare_plugin::Widget;
+    let state = match (p.enabled, p.running) {
+        (false, _) => "desactivado".to_string(),
+        (true, true) => "en marcha".to_string(),
+        (true, false) if !p.error.is_empty() => format!("parado: {}", p.error),
+        (true, false) => "arrancando".to_string(),
+    };
+    if p.device.is_empty() {
+        println!("{} ({}) — {state}", p.name, p.id);
+    } else {
+        println!("{} · {} ({}) — {state}", p.name, p.device, p.id);
+    }
+    if !p.description.is_empty() {
+        println!("  {}", p.description);
+    }
+    for card in &p.cards {
+        let mut title = card.title.clone();
+        if !card.subtitle.is_empty() {
+            title.push_str(&format!(" · {}", card.subtitle));
+        }
+        if !card.available {
+            title.push_str(" (no disponible)");
+        }
+        if ids {
+            title.push_str(&format!("  [{}]", card.id));
+        }
+        println!("  ▸ {title}");
+        for w in &card.widgets {
+            match w {
+                Widget::Value { label, text } => println!("      {label}: {text}"),
+                Widget::Gauge {
+                    label,
+                    percent,
+                    text,
+                } => {
+                    let filled = usize::from(*percent) / 10;
+                    let bar = format!("{}{}", "█".repeat(filled), "░".repeat(10 - filled));
+                    let extra = if text.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" · {text}")
+                    };
+                    println!("      {label}: {bar} {percent} %{extra}");
+                }
+                Widget::Status { label, ok, text } => {
+                    let mark = if *ok { "✓" } else { "✗" };
+                    let extra = if text.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" {text}")
+                    };
+                    println!("      {label}: {mark}{extra}");
+                }
+                Widget::Button { id, label } if ids => println!("      [{label}] → {id}"),
+                Widget::Button { .. } | Widget::Unknown => {}
+            }
+        }
+    }
+}
+
 async fn usb_internet(daemon: &DaemonProxy<'_>, action: UsbInternetAction) -> anyhow::Result<()> {
     match action {
         UsbInternetAction::On { device } => {

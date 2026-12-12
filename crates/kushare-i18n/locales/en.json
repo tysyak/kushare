@@ -116,7 +116,8 @@
       "calls": "Calls",
       "notifications": "Notifications",
       "clipboard": "Clipboard",
-      "camera": "Camera & mic"
+      "camera": "Camera & mic",
+      "plugins": "Plugins"
     },
     "pairing": {
       "hint": "Check that the other device shows the same code",
@@ -448,6 +449,14 @@
       "auto": "Automatic",
       "auto_with": "Automatic ({adapter})",
       "picked": "Adapter: {adapter}"
+    },
+    "plugins": {
+      "subtitle": "Features installed separately",
+      "empty": "No plugins installed.",
+      "disabled": "disabled",
+      "running": "running",
+      "starting": "starting…",
+      "stopped": "stopped: {error}"
     }
   },
   "tray": {
@@ -511,6 +520,7 @@
     "keys_qr": "s scan · Enter open/copy · c copy · g save · x delete",
     "mic": "Microphone",
     "keys_dtmf": "In a call: 0–9 * # send tones",
-    "keys_hotspot": "i on/off · N name · P password · G random password · E send to phone · A use another antenna · u internet over USB"
+    "keys_hotspot": "i on/off · N name · P password · G random password · E send to phone · A use another antenna · u internet over USB",
+    "keys_plugins": "Enter enable/disable or press the button"
   }
 }

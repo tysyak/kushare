@@ -16,6 +16,7 @@ pub mod hotspot;
 pub mod hotspot_shared;
 pub mod mic;
 pub mod phone_mpris;
+pub mod plugins;
 pub mod proximity;
 pub mod qr;
 pub mod qr_text;
@@ -75,6 +76,36 @@ struct ReceiveRequest {
     answer: tokio::sync::oneshot::Sender<bool>,
 }
 
+/// Manda las tarjetas de los plugins a `peer` (o a todos los conectados si
+/// cambiaron desde la última vez).
+fn plugins_to_phone(handle: &LinkHandle, peer: Option<&str>) {
+    static LAST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+    let list: Vec<_> = handle
+        .plugins
+        .local()
+        .into_iter()
+        .filter(|p| p.enabled && !p.cards.is_empty())
+        .collect();
+    let Ok(json) = serde_json::to_string(&list) else {
+        return;
+    };
+    let feature = kushare_link::pb::Feature {
+        kind: Some(kushare_link::pb::feature::Kind::PluginCards(
+            kushare_link::pb::PluginCards { json: json.clone() },
+        )),
+    };
+    match peer {
+        Some(peer) => handle.manager.send_feature(peer, feature),
+        None => {
+            let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+            if *last != json {
+                *last = json;
+                handle.manager.broadcast_feature(feature);
+            }
+        }
+    }
+}
+
 /// Lo que el resto del binario (tray, D-Bus) necesita del enlace.
 #[derive(Clone)]
 pub struct LinkHandle {
@@ -107,6 +138,8 @@ pub struct LinkHandle {
     pub usbnet: Arc<usbnet::UsbNet>,
     /// Reproductores del teléfono como MPRIS del escritorio.
     pub phone_mpris: Arc<phone_mpris::PhoneMpris>,
+    /// Plugins (procesos aparte, fuera de la instalación base).
+    pub plugins: Arc<plugins::Plugins>,
     receive_requests: mpsc::UnboundedSender<ReceiveRequest>,
 }
 
@@ -521,8 +554,22 @@ pub async fn start(opts: LinkOptions) -> anyhow::Result<LinkHandle> {
         hotspot: hotspot::Hotspot::open(dirs.config_dir(), &opts.device_name),
         usbnet: usbnet::UsbNet::new(),
         phone_mpris,
+        plugins: plugins::Plugins::open(dirs.config_dir(), dirs.data_dir()),
         receive_requests,
     };
+    handle.plugins.rescan();
+    // Tarjetas de plugins al teléfono cuando cambian (como mucho cada 5 s:
+    // un plugin puede mandar estado a menudo y esto gasta batería allí).
+    {
+        let handle = handle.clone();
+        let mut changes = handle.plugins.subscribe();
+        tokio::spawn(async move {
+            while changes.changed().await.is_ok() {
+                plugins_to_phone(&handle, None);
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            }
+        });
+    }
 
     // TCP
     // Si el puerto fijo está ocupado (otro programa, otra instancia), no se
@@ -1078,6 +1125,17 @@ impl DesktopUi {
                     let (active, error) = (s.active, s.error.clone());
                     tokio::spawn(async move { usbnet.on_phone_state(active, error).await });
                     None
+                } else if let Some(kushare_link::pb::feature::Kind::PluginCards(c)) = &feature.kind
+                {
+                    let name = self.peer_name(device_id);
+                    self.handle.plugins.set_remote(device_id, &name, &c.json);
+                    None
+                } else if let Some(kushare_link::pb::feature::Kind::PluginAction(a)) = &feature.kind
+                {
+                    if let Err(err) = self.handle.plugins.action(&a.plugin, &a.card, &a.action) {
+                        tracing::info!(device_id, %err, "acción de plugin desde el teléfono");
+                    }
+                    None
                 } else {
                     self.handle.features.on_remote(device_id, feature.clone())
                 }
@@ -1088,6 +1146,7 @@ impl DesktopUi {
                 ..
             } => {
                 self.handle.features.on_connected(device_id);
+                plugins_to_phone(&self.handle, Some(device_id));
                 self.proximity.on_connected(device_id, transport);
                 if transport.starts_with("bluetooth") {
                     self.close_lock_prompt(device_id).await;
@@ -1101,6 +1160,7 @@ impl DesktopUi {
                     self.proximity_tx.clone(),
                 );
                 self.handle.features.on_disconnected(device_id);
+                self.handle.plugins.forget_remote(device_id);
                 self.show_call(device_id.clone(), None).await;
                 None
             }

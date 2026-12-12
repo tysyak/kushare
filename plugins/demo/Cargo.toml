@@ -1,0 +1,11 @@
+[package]
+name = "kushare-plugin-demo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Plugin de ejemplo de kushare (para probar el sistema de plugins; no se empaqueta)"
+publish = false
+
+[dependencies]
+kushare-plugin = { path = "../../crates/kushare-plugin" }

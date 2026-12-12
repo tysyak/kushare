@@ -653,6 +653,9 @@ impl Features {
             | F::UsbTetherStop(_)
             // Lo atiende `LinkHandle::usbnet` antes de llegar aquí.
             | F::UsbTetherState(_)
+            // Las atiende `LinkHandle::plugins` (ver mod.rs).
+            | F::PluginCards(_)
+            | F::PluginAction(_)
             | F::LanStatus(_) => return None,
         };
         drop(peers);
