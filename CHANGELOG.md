@@ -6,6 +6,11 @@ Todos los cambios notables de kushare (cliente de escritorio). Formato basado en
 
 ## [Sin publicar]
 
+## [0.9.1] - 2026-12-11
+
+### Cambiado
+- **Tarjetas de plugins en la GUI** más vistosas: porcentajes en anillos, valores cortos en baldosas grandes y estados como etiquetas.
+
 ## [0.9.0] - 2026-12-11
 
 ### Añadido

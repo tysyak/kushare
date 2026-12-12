@@ -21,6 +21,50 @@ pub enum Msg {
     Action(String, String, String),
 }
 
+/// Una cifra corta («54», «4,12 V») va en grande, en su propia baldosa.
+fn is_figure(value: &str) -> bool {
+    value.starts_with(|c: char| c.is_ascii_digit()) && value.chars().count() <= 9
+}
+
+/// Diámetro de los anillos de porcentaje.
+const RING: f32 = 132.0;
+
+/// Anillo de 0 a 100 con `inside` en el centro.
+fn ring<'a>(
+    percent: u8,
+    color: Color,
+    track: Color,
+    inside: Element<'a, Message>,
+) -> Element<'a, Message> {
+    let hex = |c: Color| {
+        let [r, g, b, _] = c.into_rgba8();
+        format!("#{r:02x}{g:02x}{b:02x}")
+    };
+    // El arco empieza arriba: un trazo tan largo como el porcentaje.
+    let arc = if percent == 0 {
+        String::new()
+    } else {
+        format!(
+            r#"<circle cx="50" cy="50" r="44" fill="none" stroke="{}" stroke-width="9" stroke-linecap="round" stroke-dasharray="{:.2} 400" transform="rotate(-90 50 50)"/>"#,
+            hex(color),
+            f32::from(percent.min(100)) / 100.0 * std::f32::consts::TAU * 44.0,
+        )
+    };
+    let svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="44" fill="none" stroke="{}" stroke-width="9"/>{arc}</svg>"#,
+        hex(track),
+    );
+    container(iced::widget::stack![
+        iced::widget::svg(iced::widget::svg::Handle::from_memory(svg.into_bytes()))
+            .width(Length::Fixed(RING))
+            .height(Length::Fixed(RING)),
+        iced::widget::center(inside),
+    ])
+    .width(Length::Fixed(RING))
+    .height(Length::Fixed(RING))
+    .into()
+}
+
 impl App {
     pub(crate) fn plugins_update(&mut self, msg: Msg) -> Task<Message> {
         match msg {
@@ -172,13 +216,43 @@ impl App {
             .spacing(16)
             .align_y(Alignment::Center)
         ]
-        .spacing(10);
+        .spacing(16);
+        // Cada tipo de widget va en su grupo: anillos y cifras, líneas
+        // (los demás valores), estados y botones.
+        let mut rings = row![].spacing(28).align_y(Alignment::Center);
+        let mut lines = column![].spacing(8);
+        let mut chips = row![].spacing(8);
+        let (mut has_rings, mut has_lines, mut has_chips) = (false, false, false);
+        let mut tile_count = 0usize;
         let mut buttons = row![].spacing(8);
         let mut has_buttons = false;
         for w in &card.widgets {
             match w {
+                Widget::Value { label, text: value } if is_figure(value) => {
+                    has_rings = true;
+                    let (bg, fg) = if !card.available {
+                        (c.container_highest, c.on_surface_variant)
+                    } else if tile_count.is_multiple_of(2) {
+                        (c.primary_container, c.on_primary_container)
+                    } else {
+                        (c.tertiary_container, c.on_tertiary_container)
+                    };
+                    tile_count += 1;
+                    rings = rings.push(
+                        container(
+                            column![
+                                text(value.as_str()).size(24).font(BOLD).color(fg),
+                                text(label.as_str()).size(12).color(fg),
+                            ]
+                            .spacing(2),
+                        )
+                        .padding(Padding::from([12, 20]))
+                        .style(style::card(bg, fg, Shape::Wide)),
+                    );
+                }
                 Widget::Value { label, text: value } => {
-                    body = body.push(
+                    has_lines = true;
+                    lines = lines.push(
                         row![
                             text(label.as_str())
                                 .size(14)
@@ -197,33 +271,31 @@ impl App {
                     percent,
                     text: extra,
                 } => {
-                    let value = if extra.is_empty() {
-                        format!("{percent} %")
+                    has_rings = true;
+                    let color = if !card.available {
+                        c.outline
+                    } else if *percent <= 20 {
+                        c.error
                     } else {
-                        format!("{percent} % · {extra}")
+                        c.primary
                     };
-                    let bar = iced::widget::progress_bar(0.0..=100.0, f32::from(*percent))
-                        .girth(8)
-                        .style(move |_: &Theme| iced::widget::progress_bar::Style {
-                            background: c.container_highest.into(),
-                            bar: c.primary.into(),
-                            border: iced::Border {
-                                radius: 4.0.into(),
-                                ..Default::default()
-                            },
-                        });
-                    body = body.push(
+                    let mut inside =
+                        column![text(format!("{percent} %")).size(26).font(BOLD).color(fg)]
+                            .align_x(Alignment::Center);
+                    if !extra.is_empty() {
+                        inside =
+                            inside.push(text(extra.as_str()).size(12).color(c.on_surface_variant));
+                    }
+                    rings = rings.push(
                         column![
-                            row![
-                                text(label.as_str())
-                                    .size(14)
-                                    .color(c.on_surface_variant)
-                                    .width(Length::Fill),
-                                text(value).size(14).font(SEMIBOLD),
-                            ],
-                            bar,
+                            ring(*percent, color, c.container_highest, inside.into()),
+                            text(label.as_str())
+                                .size(14)
+                                .font(SEMIBOLD)
+                                .color(c.on_surface_variant),
                         ]
-                        .spacing(6),
+                        .spacing(8)
+                        .align_x(Alignment::Center),
                     );
                 }
                 Widget::Status {
@@ -231,24 +303,25 @@ impl App {
                     ok,
                     text: extra,
                 } => {
-                    let (icon, color) = if *ok {
-                        (Icon::Check, c.primary)
+                    has_chips = true;
+                    let (icon, bg, fg) = if *ok {
+                        (Icon::Check, c.secondary_container, c.on_secondary_container)
                     } else {
-                        (Icon::Close, c.error)
+                        (Icon::Close, c.container_highest, c.on_surface_variant)
                     };
-                    body = body.push(
-                        row![
-                            text(label.as_str())
-                                .size(14)
-                                .color(c.on_surface_variant)
-                                .width(Length::FillPortion(2)),
-                            row![icon.view(18.0, color), text(extra.as_str()).size(14)]
+                    let label = if extra.is_empty() {
+                        label.clone()
+                    } else {
+                        format!("{label}: {extra}")
+                    };
+                    chips = chips.push(
+                        container(
+                            row![icon.view(16.0, fg), text(label).size(13).color(fg)]
                                 .spacing(6)
-                                .align_y(Alignment::Center)
-                                .width(Length::FillPortion(3)),
-                        ]
-                        .spacing(12)
-                        .align_y(Alignment::Center),
+                                .align_y(Alignment::Center),
+                        )
+                        .padding(Padding::from([6, 12]))
+                        .style(style::card(bg, fg, Shape::Wide)),
                     );
                 }
                 Widget::Button { id, label } => {
@@ -267,6 +340,15 @@ impl App {
                 }
                 Widget::Unknown => {}
             }
+        }
+        if has_rings {
+            body = body.push(rings.wrap().vertical_spacing(14));
+        }
+        if has_lines {
+            body = body.push(lines);
+        }
+        if has_chips {
+            body = body.push(chips.wrap().vertical_spacing(8));
         }
         if has_buttons {
             body = body.push(buttons.wrap().vertical_spacing(6));
