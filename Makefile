@@ -29,7 +29,9 @@ PACMAN_HOST_CACHE ?= /var/cache/pacman/pkg
 # que choca con el src/ del crate (así se perdió src/ una vez). Se copia
 # solo el PKGBUILD a un directorio de trabajo propio del contenedor
 # (/tmp/makepkg, desechable) y al final se copia de vuelta únicamente el
-# .pkg.tar.zst. Así tampoco hace falta chown sobre el repo montado (con
+# .pkg.tar.zst. --nodeps: las dependencias de ejecución (wayvnc, gstreamer…)
+# no hacen falta para compilar; las de compilación se instalan arriba.
+# Así tampoco hace falta chown sobre el repo montado (con
 # podman rootless eso deja archivos del host con el dueño de un subuid).
 # Certificados de confianza del host, montados (solo lectura) en los
 # contenedores: así funcionan también en redes con proxy HTTPS cuyo
@@ -54,7 +56,7 @@ package-arch:
 	    useradd -m builder && chown builder /cargo && \
 	    install -d -o builder /tmp/makepkg && \
 	    install -o builder -m 644 /build/PKGBUILD /tmp/makepkg/PKGBUILD && \
-	    su builder -c 'cd /tmp/makepkg && CARGO_HOME=/cargo makepkg -f --noconfirm --skipchecksums' && \
+	    su builder -c 'cd /tmp/makepkg && CARGO_HOME=/cargo makepkg -f --nodeps --noconfirm --skipchecksums' && \
 	    cp /tmp/makepkg/*.pkg.tar.zst /build/"
 
 # Debian/.deb y Fedora/.rpm: se construyen dentro de contenedores propios
