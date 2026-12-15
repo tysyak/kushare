@@ -863,6 +863,71 @@ impl DaemonApi {
         self.link.features.qr.forget(index);
     }
 
+    /// Pide al teléfono que se abra como segunda pantalla de este PC
+    /// (`output` no vacío = reflejar esa pantalla).
+    fn second_screen(&self, peer: &str, output: &str) -> fdo::Result<()> {
+        let id = self.link.resolve_phone(peer).map_err(failed)?;
+        self.link.second_screen.offer(&id, output).map_err(failed)
+    }
+
+    /// Cierra la segunda pantalla.
+    fn second_screen_stop(&self, peer: &str) -> fdo::Result<()> {
+        let id = self.link.resolve_phone(peer).map_err(failed)?;
+        self.link.second_screen.close(&id);
+        Ok(())
+    }
+
+    /// Bloquea la pantalla de un dispositivo vinculado (teléfono o PC).
+    fn lock_device(&self, peer: &str) -> fdo::Result<()> {
+        let id = self.link.resolve(peer).map_err(failed)?;
+        self.link
+            .features
+            .send_key(&id, "lock-screen", "", Vec::new())
+            .map_err(failed)
+    }
+
+    /// Escribe texto y/o pulsa una tecla en otro dispositivo.
+    fn send_key(
+        &self,
+        peer: &str,
+        key: &str,
+        text: &str,
+        modifiers: Vec<String>,
+    ) -> fdo::Result<()> {
+        let id = self.link.resolve(peer).map_err(failed)?;
+        self.link
+            .features
+            .send_key(&id, key, text, modifiers)
+            .map_err(failed)
+    }
+
+    /// Mueve el ratón de otro dispositivo (relativo) y pulsa botones.
+    fn send_pointer(
+        &self,
+        peer: &str,
+        dx: f64,
+        dy: f64,
+        press: u32,
+        release: u32,
+        scroll_y: f64,
+    ) -> fdo::Result<()> {
+        let id = self.link.resolve(peer).map_err(failed)?;
+        self.link
+            .features
+            .send_pointer(
+                &id,
+                pb::PointerInput {
+                    dx: dx as f32,
+                    dy: dy as f32,
+                    press,
+                    release,
+                    scroll_y: scroll_y as f32,
+                    ..Default::default()
+                },
+            )
+            .map_err(failed)
+    }
+
     fn find_phone(&self, peer: &str, ring: bool) -> fdo::Result<()> {
         let id = self.link.resolve_phone(peer).map_err(failed)?;
         self.link.features.find_phone(&id, ring).map_err(failed)

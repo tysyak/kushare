@@ -298,4 +298,28 @@ impl Features {
             .finding = ring;
         Ok(())
     }
+
+    /// Tecla especial y/o texto hacia otro dispositivo (`key` =
+    /// «lock-screen» bloquea su pantalla).
+    pub fn send_key(
+        &self,
+        peer_id: &str,
+        key: &str,
+        text: &str,
+        modifiers: Vec<String>,
+    ) -> anyhow::Result<()> {
+        self.send(
+            peer_id,
+            F::KeyInput(pb::KeyInput {
+                text: text.into(),
+                key: key.into(),
+                modifiers,
+            }),
+        )
+    }
+
+    /// Ratón hacia otro dispositivo (pruebas y PC ⇄ PC).
+    pub fn send_pointer(&self, peer_id: &str, pointer: pb::PointerInput) -> anyhow::Result<()> {
+        self.send(peer_id, F::PointerInput(pointer))
+    }
 }

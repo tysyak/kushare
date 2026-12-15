@@ -19,8 +19,10 @@ options=('!lto')
 # rsync, sshfs, bubblewrap y openssh (sftp-server): archivos, montaje y
 # carpetas sincronizadas entre PCs (`kushare share|mount|sync`); wayvnc y
 # tigervnc (vncviewer): ver y controlar la pantalla de otro PC (`kushare screen`).
+# GStreamer (ugly = x264enc, libav = avdec_h264): pantallas teléfono ⇄ PC.
 depends=('dbus' 'bluez' 'wayland' 'libxkbcommon' 'rsync' 'sshfs' 'bubblewrap' 'openssh'
-         'wayvnc' 'tigervnc')
+         'wayvnc' 'tigervnc'
+         'gstreamer' 'gst-plugins-base' 'gst-plugins-good' 'gst-plugins-ugly' 'gst-libav')
 optdepends=('yazi: selector de archivos en kushare-tui (pantalla Enviar)'
             'zenity: responder notificaciones del teléfono si el servidor no tiene inline-reply'
             'kdialog: alternativa a zenity'
@@ -64,6 +66,8 @@ package() {
   install -Dm755 "target/release/kushare-hotspot" "$pkgdir/usr/lib/kushare/kushare-hotspot"
   install -Dm644 "packaging/common/org.kushare.hotspot.policy" "$pkgdir/usr/share/polkit-1/actions/org.kushare.hotspot.policy"
   # Lanzador del menú (abre la GUI) y autoarranque del daemon al iniciar sesión.
+  install -Dm644 "packaging/common/70-kushare-uinput.rules" "$pkgdir/usr/lib/udev/rules.d/70-kushare-uinput.rules"
+  install -Dm644 "packaging/common/kushare-uinput.conf" "$pkgdir/usr/lib/modules-load.d/kushare-uinput.conf"
   install -Dm644 "packaging/common/kushare.desktop" "$pkgdir/usr/share/applications/kushare.desktop"
   install -Dm644 "packaging/common/kushare-autostart.desktop" "$pkgdir/etc/xdg/autostart/kushare.desktop"
   # Alternativa con systemd (no se activa sola): systemctl --user enable --now kushare

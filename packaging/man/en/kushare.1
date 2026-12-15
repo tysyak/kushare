@@ -199,6 +199,27 @@ compresses more (low-quality JPEG) at 20 fps (~0.3 MiB/s). Image quality can onl
 be tuned with TigerVNC; with other viewers the profile only changes the fps. Permanent permissions live in
 .IR ~/.config/kushare/screen.toml .
 .TP
+.BI "lock " "DEVICE"
+Locks the screen of a paired device: on the phone the kushare accessibility service must be enabled;
+on another PC it runs \fBloginctl lock\-session\fP. The phone app can also lock this PC.
+.TP
+.BI "type " "DEVICE" " \fR[\fP\fITEXT\fP\fR] [\fP\-\-key \fIKEY\fP\fR] [\fP\-\-mod \fIMOD\fP\fR]...\fP"
+Types on the phone (into the focused field) or presses a special key
+(\fBenter\fP, \fBbackspace\fP, \fBback\fP, \fBhome\-screen\fP, \fBrecents\fP…). The other way round, the app's
+\fITouchpad\fP screen moves the mouse and types on this PC: through \fB/dev/uinput\fP (udev rule shipped in the package)
+and the Wayland virtual keyboard, or GNOME's RemoteDesktop API. Turn it off with the \fBremote\-input\fP setting.
+.TP
+.BI "phone\-screen " "PHONE" " \fR[\fP\-\-profile calidad|equilibrado|velocidad\fR]\fP"
+Opens a window with the phone screen as H.264 video (like scrcpy) and lets you control it with mouse and
+keyboard (right click = back). Wi-Fi only; the phone asks for screen-recording permission every time.
+Needs GStreamer (\fBavdec_h264\fP or another decoder).
+.TP
+.BI "second\-screen " "PHONE" " \fR[\fP\-\-mirror \fIOUTPUT\fP\fR] [\fP\-\-stop\fR]\fP"
+Uses the phone as a second screen. On Hyprland and sway a virtual monitor the size of the phone is created
+(removed on close); on GNOME through Mutter (\fIRecordVirtual\fP); on KDE Plasma through the portal (asks the first
+time); on niri and others the phone mirrors a screen (\fB\-\-mirror\fP picks which). Touches move the pointer
+on that screen. Wi-Fi only; video is encoded with \fBx264enc\fP (override with \fBKUSHARE_H264_ENCODER\fP).
+.TP
 .B quit
 Stop the running daemon.
 .TP

@@ -233,6 +233,14 @@ message Feature {
     StreamOpen stream_open = 62;
     StreamData stream_data = 63;
     StreamClose stream_close = 64;
+    PointerInput pointer_input = 65;
+    KeyInput key_input = 66;
+    TouchInput touch_input = 67;
+    ScreenVideoStart screen_video_start = 68;
+    ScreenVideoStop screen_video_stop = 69;
+    ScreenVideo screen_video = 70;
+    ScreenVideoAck screen_video_ack = 71;
+    ScreenVideoState screen_video_state = 72;
   }
 }
 
@@ -862,4 +870,99 @@ message StreamClose {
   // Código de salida del servicio (0 = bien), para que `kushare rsh` salga
   // con el mismo y rsync informe del fallo.
   int32 exit_code = 3;
+}
+
+// --- Control remoto y pantallas teléfono ⇄ PC (0.10) ---------------------
+
+// Teléfono → PC: ratón. Relativo (touchpad: `dx`/`dy` en píxeles) o, con
+// `absolute`, una posición 0..1 en la segunda pantalla (`x`/`y`).
+// `press`/`release`: botones que se pulsan/sueltan ahora (1 izq., 2 der.,
+// 4 central). `scroll_*`: rueda en «clics» (puede ser fraccional).
+message PointerInput {
+  float dx = 1;
+  float dy = 2;
+  bool absolute = 3;
+  float x = 4;
+  float y = 5;
+  uint32 press = 6;
+  uint32 release = 7;
+  float scroll_x = 8;
+  float scroll_y = 9;
+}
+
+// Teclado en cualquier sentido. `text`: texto a escribir tal cual (ñ, emojis…).
+// `key`: tecla especial («enter», «backspace», «tab», «escape», «left»,
+// «right», «up», «down», «home», «end», «delete», «pageup», «pagedown»,
+// «f1»…«f12», una letra para atajos; hacia el teléfono también «back»,
+// «home-screen», «recents»), con `modifiers` («ctrl», «alt», «shift», «super»).
+message KeyInput {
+  string text = 1;
+  string key = 2;
+  repeated string modifiers = 3;
+}
+
+// PC → teléfono: toques sobre su pantalla, en coordenadas 0..1.
+// `action`: «down», «move», «up» (un dedo, como un ratón arrastrando),
+// «tap», «long-press»; «scroll» usa `dx`/`dy` (fracción de pantalla).
+message TouchInput {
+  string action = 1;
+  float x = 2;
+  float y = 3;
+  float dx = 4;
+  float dy = 5;
+}
+
+// Pide empezar un vídeo de pantalla.
+//
+// Modo «phone»: el PC quiere ver la pantalla del teléfono (lo manda el PC).
+// Modo «second»: el teléfono quiere ser segunda pantalla del PC (lo manda el
+// teléfono con su tamaño en píxeles y su densidad; si lo manda el PC sin
+// tamaño, el teléfono abre la pantalla y lo vuelve a pedir). `output` no
+// vacío = reflejar esa salida en vez de crear una virtual.
+//
+// `max_size`: lado largo máximo; `bitrate` en bit/s; `fps` máximos.
+message ScreenVideoStart {
+  string mode = 1;
+  uint32 width = 2;
+  uint32 height = 3;
+  uint32 dpi = 4;
+  uint32 max_size = 5;
+  uint32 bitrate = 6;
+  uint32 fps = 7;
+  string output = 8;
+}
+
+message ScreenVideoStop {
+  string mode = 1;
+}
+
+// Un trozo del vídeo H.264 (Annex-B, con SPS/PPS antes de cada fotograma
+// clave). Solo por el enlace de datos. Como mucho 3 sin confirmar.
+message ScreenVideo {
+  string mode = 1;
+  uint32 seq = 2;
+  bytes data = 3;
+  bool keyframe = 4;
+  // Tamaño del vídeo (cambia si se gira el teléfono).
+  uint32 width = 5;
+  uint32 height = 6;
+}
+
+message ScreenVideoAck {
+  string mode = 1;
+  uint32 seq = 2;
+  // Pide un fotograma clave (el receptor perdió algo o acaba de empezar).
+  bool want_keyframe = 3;
+}
+
+// Estado del vídeo (lo manda quien lo emite): activo o por qué no.
+// `backend`: cómo se hizo en el PC («hyprland», «sway», «gnome», «kde»,
+// «espejo DP-1»…).
+message ScreenVideoState {
+  string mode = 1;
+  bool active = 2;
+  string error = 3;
+  uint32 width = 4;
+  uint32 height = 5;
+  string backend = 6;
 }

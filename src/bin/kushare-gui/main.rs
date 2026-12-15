@@ -19,6 +19,7 @@ mod layout;
 mod notifs;
 mod panel;
 mod phone;
+mod phone_screen;
 mod plugins;
 mod remote_screen;
 mod reply;
@@ -69,7 +70,8 @@ fn main() -> iced::Result {
             println!(
                 "Ventana de kushare (archivos, notificaciones y teléfono).\n\n\
                  Uso: kushare-gui\n\
-                 \x20    kushare-gui --reply <TÍTULO> <TEXTO>\n\n\
+                 \x20    kushare-gui --reply <TÍTULO> <TEXTO>\n\
+                 \x20    kushare-gui --phone-screen <TELÉFONO> [calidad|equilibrado|velocidad]\n\n\
                  KUSHARE_GUI_SCREEN=<página> abre esa página. Más en `man kushare-gui`."
             );
             return Ok(());
@@ -79,6 +81,11 @@ fn main() -> iced::Result {
             return Ok(());
         }
         _ => {}
+    }
+    if args.get(1).map(String::as_str) == Some("--phone-screen") {
+        let peer = args.get(2).cloned().unwrap_or_default();
+        let profile = args.get(3).cloned().unwrap_or_default();
+        return phone_screen::run(peer, profile);
     }
     if args.get(1).map(String::as_str) == Some("--reply") {
         let title = args.get(2).cloned().unwrap_or_default();
@@ -250,6 +257,8 @@ struct App {
     plugins: plugins::PluginsState,
     folders: folders::FoldersState,
     remote_screen: remote_screen::ScreenState,
+    /// Teléfonos con la segunda pantalla abierta (pedida desde aquí).
+    second_screen: std::collections::HashSet<String>,
     hotspot: hotspot::HotspotState,
     viewer: Option<viewer::Viewer>,
     /// Ajustes del daemon: (nombre, activado).
@@ -358,6 +367,12 @@ enum Message {
         peer: String,
         mode: &'static str,
     },
+    /// Abre la ventana con la pantalla del teléfono.
+    OpenPhoneScreen(String),
+    /// Abre (true) o cierra la segunda pantalla en el teléfono.
+    SecondScreen(String, bool),
+    /// Bloquea la pantalla de un dispositivo (teléfono o PC).
+    LockDevice(String),
     /// Hacer sonar el teléfono para encontrarlo (`ring = false`: pararlo).
     FindPhone {
         peer: String,
@@ -475,6 +490,7 @@ impl App {
             plugins: Default::default(),
             folders: Default::default(),
             remote_screen: Default::default(),
+            second_screen: Default::default(),
             hotspot: Default::default(),
             viewer: None,
             daemon_settings: Vec::new(),
@@ -1118,6 +1134,43 @@ impl App {
             Message::SetRinger { peer, mode } => {
                 self.call("", move |d| async move { d.set_ringer(&peer, mode).await })
             }
+            Message::OpenPhoneScreen(peer) => {
+                let spawned = std::env::current_exe().and_then(|exe| {
+                    std::process::Command::new(exe)
+                        .arg("--phone-screen")
+                        .arg(&peer)
+                        .arg("equilibrado")
+                        .spawn()
+                });
+                match spawned {
+                    Ok(_) => Task::done(Message::Done(Ok(t("gui.phone_screen.opening").into()))),
+                    Err(e) => Task::done(Message::Done(Err(e.to_string()))),
+                }
+            }
+            Message::SecondScreen(peer, open) => {
+                if open {
+                    self.second_screen.insert(peer.clone());
+                } else {
+                    self.second_screen.remove(&peer);
+                }
+                self.call(
+                    if open {
+                        t("gui.phone.second_screen_started")
+                    } else {
+                        ""
+                    },
+                    move |d| async move {
+                        if open {
+                            d.second_screen(&peer, "").await
+                        } else {
+                            d.second_screen_stop(&peer).await
+                        }
+                    },
+                )
+            }
+            Message::LockDevice(peer) => self.call(t("gui.phone.locked"), move |d| async move {
+                d.lock_device(&peer).await
+            }),
             Message::FindPhone { peer, ring } => self.call(
                 if ring {
                     t("gui.panel.find_started")

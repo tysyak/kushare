@@ -35,6 +35,9 @@ pub struct Settings {
     /// Publicar los reproductores del teléfono como reproductores MPRIS del
     /// escritorio mientras su audio Bluetooth suena en el PC.
     pub phone_mpris: bool,
+    /// Dejar que los dispositivos vinculados muevan el ratón y escriban
+    /// (el teléfono como touchpad y teclado) y bloqueen la sesión.
+    pub remote_input: bool,
     /// Adaptador Bluetooth que usa kushare (su MAC); vacío = automático.
     /// No es un interruptor: se cambia con `kushare bt-adapter`.
     pub bt_adapter: String,
@@ -53,6 +56,7 @@ impl Default for Settings {
             dynamic_lock: false,
             hotspot_auto_antenna: true,
             phone_mpris: true,
+            remote_input: true,
             bt_adapter: String::new(),
         }
     }
@@ -70,6 +74,7 @@ pub const NAMES: &[&str] = &[
     "dynamic-lock",
     "hotspot-auto-antenna",
     "phone-mpris",
+    "remote-input",
 ];
 
 impl Settings {
@@ -85,6 +90,7 @@ impl Settings {
             "dynamic-lock" => self.dynamic_lock,
             "hotspot-auto-antenna" => self.hotspot_auto_antenna,
             "phone-mpris" => self.phone_mpris,
+            "remote-input" => self.remote_input,
             _ => return None,
         })
     }
@@ -101,6 +107,7 @@ impl Settings {
             "dynamic-lock" => &mut self.dynamic_lock,
             "hotspot-auto-antenna" => &mut self.hotspot_auto_antenna,
             "phone-mpris" => &mut self.phone_mpris,
+            "remote-input" => &mut self.remote_input,
             _ => return None,
         })
     }

@@ -200,6 +200,27 @@ comprime más (JPEG de baja calidad) a 20 fps (~0,3 MiB/s). La calidad de imagen
 solo se puede ajustar con TigerVNC; con otros visores el perfil solo cambia los fps. Los permisos permanentes están en
 .IR ~/.config/kushare/screen.toml .
 .TP
+.BI "lock " "DISPOSITIVO"
+Bloquea la pantalla de un dispositivo vinculado: en el teléfono hace falta el servicio de accesibilidad de kushare;
+en otro PC, ejecuta \fBloginctl lock\-session\fP. Desde la app del teléfono también se puede bloquear este PC.
+.TP
+.BI "type " "DISPOSITIVO" " \fR[\fP\fITEXTO\fP\fR] [\fP\-\-key \fITECLA\fP\fR] [\fP\-\-mod \fIMOD\fP\fR]...\fP"
+Escribe en el teléfono (en el campo con el foco) o pulsa una tecla especial
+(\fBenter\fP, \fBbackspace\fP, \fBback\fP, \fBhome\-screen\fP, \fBrecents\fP…). Al revés, la pantalla
+\fITouchpad\fP de la app mueve el ratón y escribe en este PC: con \fB/dev/uinput\fP (regla udev del paquete)
+y el teclado virtual de Wayland, o la API RemoteDesktop de GNOME. Se puede apagar con el ajuste \fBremote\-input\fP.
+.TP
+.BI "phone\-screen " "TELÉFONO" " \fR[\fP\-\-profile calidad|equilibrado|velocidad\fR]\fP"
+Abre una ventana con la pantalla del teléfono en vídeo H.264 (como scrcpy) y permite controlarlo con el ratón y
+el teclado (clic derecho = atrás). Solo por Wi-Fi; el teléfono pide permiso para grabar la pantalla cada vez.
+Necesita GStreamer (\fBavdec_h264\fP u otro decodificador).
+.TP
+.BI "second\-screen " "TELÉFONO" " \fR[\fP\-\-mirror \fISALIDA\fP\fR] [\fP\-\-stop\fR]\fP"
+Usa el teléfono como segunda pantalla. En Hyprland y sway se crea un monitor virtual del tamaño del teléfono
+(se quita al cerrar); en GNOME, con Mutter (\fIRecordVirtual\fP); en KDE Plasma, con el portal (pregunta la primera
+vez); en niri y otros, el teléfono refleja una pantalla (\fB\-\-mirror\fP elige cuál). Los toques mueven el ratón
+en esa pantalla. Solo por Wi-Fi; el vídeo se codifica con \fBx264enc\fP (cámbialo con \fBKUSHARE_H264_ENCODER\fP).
+.TP
 .B quit
 Cierra el daemon en marcha.
 .TP

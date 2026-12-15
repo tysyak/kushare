@@ -197,6 +197,8 @@ pub struct App {
     pub input: Option<Input>,
     pub send_path: Option<PathBuf>,
     pub toast: Option<(String, Instant)>,
+    /// Segunda pantalla pedida desde aquí.
+    second_screen: bool,
     pub loading: bool,
     pub quit: bool,
 }
@@ -245,6 +247,7 @@ impl App {
             input: None,
             send_path,
             toast: None,
+            second_screen: false,
             loading: false,
             quit: false,
         }
@@ -719,6 +722,47 @@ impl App {
                         String::new()
                     },
                     move |d, peer| async move { d.find_phone(&peer, ring).await },
+                );
+            }
+            KeyCode::Char('L') => self
+                .command(t("gui.phone.locked").to_string(), |d, peer| async move {
+                    d.lock_device(&peer).await
+                }),
+            KeyCode::Char('W') => {
+                if let Some(peer) = self.phone().map(|p| p.0.clone()) {
+                    let gui = std::env::current_exe()
+                        .ok()
+                        .and_then(|p| p.parent().map(|d| d.join("kushare-gui")))
+                        .filter(|p| p.exists())
+                        .unwrap_or_else(|| "kushare-gui".into());
+                    self.toast = match std::process::Command::new(gui)
+                        .args(["--phone-screen", &peer, "equilibrado"])
+                        .stdin(std::process::Stdio::null())
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .spawn()
+                    {
+                        Ok(_) => Some((t("gui.phone_screen.opening").to_string(), Instant::now())),
+                        Err(e) => Some((e.to_string(), Instant::now())),
+                    };
+                }
+            }
+            KeyCode::Char('Y') => {
+                self.second_screen = !self.second_screen;
+                let open = self.second_screen;
+                self.command(
+                    if open {
+                        t("gui.phone.second_screen_started").to_string()
+                    } else {
+                        String::new()
+                    },
+                    move |d, peer| async move {
+                        if open {
+                            d.second_screen(&peer, "").await
+                        } else {
+                            d.second_screen_stop(&peer).await
+                        }
+                    },
                 );
             }
             KeyCode::Char(' ') => self.media("play-pause"),

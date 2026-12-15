@@ -2026,6 +2026,7 @@ pub fn is_heavy(feature: &pb::Feature) -> bool {
                 | F::WebcamFrame(_)
                 | F::MicAudio(_)
                 | F::FileChunk(_)
+                | F::ScreenVideo(_)
         )
     )
 }

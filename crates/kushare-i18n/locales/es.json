@@ -65,7 +65,8 @@
     "screen_controlling": "{name} está controlando tu pantalla",
     "screen_cut": "Cortar",
     "screen_main": "Pantalla principal",
-    "screen_output": "Pantalla {output}"
+    "screen_output": "Pantalla {output}",
+    "phone_screen_needs_wifi": "la pantalla del teléfono solo va por Wi-Fi: el teléfono y el PC tienen que estar en la misma red"
   },
   "gui": {
     "apps": {
@@ -173,7 +174,13 @@
       "ringer_silent": "Silencio",
       "ringer_vibrate": "Vibración",
       "subtitle": "Batería, timbre, llamadas, multimedia y audio",
-      "unmute": "Activar micrófono"
+      "unmute": "Activar micrófono",
+      "view_screen": "Ver pantalla",
+      "second_screen": "Segunda pantalla",
+      "second_screen_stop": "Cerrar segunda pantalla",
+      "second_screen_started": "Abriendo la segunda pantalla en el teléfono (necesita Wi-Fi)…",
+      "lock": "Bloquear",
+      "locked": "Pantalla bloqueada"
     },
     "photos": {
       "count": "{shown} de {total} fotos · pulsa una para verla",
@@ -247,7 +254,9 @@
       "side_panel": "Mostrar panel del teléfono",
       "side_panel_detail": "Si la ventana es ancha, el estado del teléfono y sus notificaciones se ven siempre al lado de la página.",
       "bt_adapter": "Adaptador Bluetooth",
-      "bt_adapter_detail": "El que usa kushare con el teléfono. Si cambias, vincula antes el teléfono por Bluetooth con el nuevo adaptador."
+      "bt_adapter_detail": "El que usa kushare con el teléfono. Si cambias, vincula antes el teléfono por Bluetooth con el nuevo adaptador.",
+      "remote_input": "Control desde el teléfono",
+      "remote_input_detail": "El teléfono puede mover el ratón, escribir y bloquear este PC (touchpad, teclado y segunda pantalla de la app)."
     },
     "theme": {
       "dark": "Oscuro",
@@ -537,6 +546,17 @@
       "quality_detail": "Imagen sin pérdidas y hasta 60 fps (~4 MiB/s con movimiento). Para red rápida.",
       "balanced_detail": "Se ajusta solo a la red, 30 fps (~1 MiB/s con movimiento).",
       "speed_detail": "Más compresión (JPEG bajo), 20 fps (~0,3 MiB/s con movimiento). Para red lenta."
+    },
+    "phone_screen": {
+      "title": "Pantalla de {device}",
+      "connecting": "Conectando con el teléfono… (acepta compartir la pantalla en el teléfono)",
+      "ended": "Se dejó de compartir la pantalla.",
+      "back": "Atrás",
+      "home": "Inicio",
+      "recents": "Recientes",
+      "lock": "Bloquear",
+      "no_daemon": "el daemon de kushare no está en marcha",
+      "opening": "Abriendo la pantalla del teléfono…"
     }
   },
   "tray": {
@@ -613,10 +633,15 @@
     "screen_of_pc": "pantalla de un PC (una/todas)",
     "screen_next": "siguiente pantalla",
     "screen_profile": "Perfil de pantalla: {profile} (se usa al abrirla)",
-    "profile": "perfil"
+    "profile": "perfil",
+    "keys_screens": "L: bloquear el teléfono · W: ver su pantalla (ventana) · Y: segunda pantalla (abrir/cerrar)"
   },
   "cli": {
     "screen_no_outputs": "El otro PC no tiene pantallas (¿sesión Wayland?)",
-    "screen_waiting": "Abriendo el visor (perfil {profile})… en {device} se pide permiso (si no se dio «siempre»)."
+    "screen_waiting": "Abriendo el visor (perfil {profile})… en {device} se pide permiso (si no se dio «siempre»).",
+    "locked": "Pantalla de {device} bloqueada.",
+    "type_nothing": "Indica un texto o una tecla (--key).",
+    "phone_screen_opening": "Abriendo la pantalla de {device}… (acepta compartirla en el teléfono)",
+    "second_screen_asked": "{device} se abrirá como segunda pantalla (déjalo en horizontal)."
   }
 }

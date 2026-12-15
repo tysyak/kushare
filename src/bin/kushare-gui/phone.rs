@@ -215,6 +215,42 @@ impl App {
         let header = self.wallpaper_banner(c, &p.id, header_row.into());
 
         let mut body = column![header].spacing(14);
+        // Pantalla del teléfono, segunda pantalla y bloquear.
+        let screens = self.second_screen.contains(&p.id);
+        body = body.push(
+            row![
+                button(labeled(
+                    Icon::OpenInNew,
+                    t("gui.phone.view_screen"),
+                    c.on_secondary_container
+                ))
+                .padding(Padding::from([8, 14]))
+                .style(style::button(c, ButtonKind::Tonal))
+                .on_press(Message::OpenPhoneScreen(p.id.clone())),
+                button(labeled(
+                    Icon::Laptop,
+                    if screens {
+                        t("gui.phone.second_screen_stop")
+                    } else {
+                        t("gui.phone.second_screen")
+                    },
+                    c.on_secondary_container
+                ))
+                .padding(Padding::from([8, 14]))
+                .style(style::button(c, ButtonKind::Tonal))
+                .on_press(Message::SecondScreen(p.id.clone(), !screens)),
+                button(labeled(
+                    Icon::Power,
+                    t("gui.phone.lock"),
+                    c.on_secondary_container
+                ))
+                .padding(Padding::from([8, 14]))
+                .style(style::button(c, ButtonKind::Tonal))
+                .on_press(Message::LockDevice(p.id.clone())),
+            ]
+            .spacing(10)
+            .wrap(),
+        );
 
         // Llamada en curso.
         if call.0 != "idle" {

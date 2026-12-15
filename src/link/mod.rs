@@ -18,11 +18,14 @@ pub mod mounts;
 pub mod hotspot_shared;
 pub mod mic;
 pub mod phone_mpris;
+pub mod phone_screen;
 pub mod plugins;
 pub mod proximity;
 pub mod qr;
 pub mod qr_text;
+pub mod remote_input;
 pub mod screen;
+pub mod second_screen;
 pub mod settings;
 pub mod shares;
 pub mod streams;
@@ -153,6 +156,12 @@ pub struct LinkHandle {
     pub files: Arc<files::FileTransfers>,
     /// Canales de bytes por el enlace (SFTP y rsync entre PCs).
     pub streams: Arc<streams::Streams>,
+    /// El teléfono como touchpad y teclado.
+    pub remote_input: Arc<remote_input::RemoteInput>,
+    /// La pantalla del teléfono en el PC.
+    pub phone_screen: Arc<phone_screen::PhoneScreen>,
+    /// El teléfono como segunda pantalla.
+    pub second_screen: Arc<second_screen::SecondScreen>,
     /// Carpetas de otros PCs montadas con sshfs.
     pub mounts: Arc<mounts::Mounts>,
     receive_requests: mpsc::UnboundedSender<ReceiveRequest>,
@@ -635,6 +644,7 @@ pub async fn start(opts: LinkOptions) -> anyhow::Result<LinkHandle> {
         features::Features::start(manager.clone(), dirs.cache_dir(), dirs.data_dir(), settings);
     let phone_mpris = phone_mpris::PhoneMpris::start(manager.clone(), features.clone(), &events);
     let streams = streams::Streams::new(manager.clone());
+    let remote_input = remote_input::RemoteInput::start(features.clipboard.clone());
     let handle = LinkHandle {
         manager: manager.clone(),
         discovered: Arc::default(),
@@ -654,6 +664,9 @@ pub async fn start(opts: LinkOptions) -> anyhow::Result<LinkHandle> {
         plugins: plugins::Plugins::open(dirs.config_dir(), dirs.data_dir()),
         files: files::FileTransfers::start(manager.clone(), opts.download_dir.clone()),
         streams: streams.clone(),
+        remote_input,
+        phone_screen: phone_screen::PhoneScreen::new(manager.clone()),
+        second_screen: second_screen::SecondScreen::new(manager.clone()),
         mounts: mounts::Mounts::new(streams),
         receive_requests,
     };
@@ -667,6 +680,13 @@ pub async fn start(opts: LinkOptions) -> anyhow::Result<LinkHandle> {
                 ?err,
                 "sin socket local de canales (`kushare rsh` no funcionará)"
             );
+        }
+        let resolver = handle.clone();
+        if let Err(err) = handle
+            .phone_screen
+            .serve(handle.features.clone(), move |r| resolver.resolve_phone(r))
+        {
+            tracing::warn!(?err, "sin socket del visor de la pantalla del teléfono");
         }
     }
     handle.plugins.rescan();
@@ -1309,6 +1329,35 @@ impl DesktopUi {
         }
     }
 
+    /// Ratón/teclado/bloqueo desde un dispositivo vinculado.
+    fn on_remote_input(&self, peer_id: &str, kind: Option<kushare_link::pb::feature::Kind>) {
+        use kushare_link::pb::feature::Kind as F;
+        if !self.handle.features.settings.get().remote_input {
+            tracing::debug!(peer_id, "control remoto apagado (ajuste remote-input)");
+            return;
+        }
+        match kind {
+            Some(F::KeyInput(k)) if k.key == "lock-screen" => {
+                tracing::info!(peer_id, "bloqueo pedido por el dispositivo");
+                tokio::spawn(async {
+                    if let Err(err) = proximity::lock_session().await {
+                        tracing::warn!(%err, "no se pudo bloquear la sesión");
+                    }
+                });
+            }
+            Some(F::KeyInput(k)) => self.handle.remote_input.send(remote_input::Command::Key(k)),
+            // Absoluto = toques sobre la segunda pantalla.
+            Some(F::PointerInput(p)) if p.absolute => {
+                self.handle.second_screen.pointer(peer_id, p);
+            }
+            Some(F::PointerInput(p)) => self
+                .handle
+                .remote_input
+                .send(remote_input::Command::Pointer(p)),
+            _ => {}
+        }
+    }
+
     fn peer_name(&self, peer_id: &str) -> String {
         self.handle
             .manager
@@ -1340,9 +1389,21 @@ impl DesktopUi {
                         tracing::info!(device_id, %err, "acción de plugin desde el teléfono");
                     }
                     None
+                } else if let Some(
+                    kushare_link::pb::feature::Kind::PointerInput(_)
+                    | kushare_link::pb::feature::Kind::KeyInput(_),
+                ) = &feature.kind
+                {
+                    self.on_remote_input(device_id, feature.kind.clone());
+                    None
                 } else if feature.kind.as_ref().is_some_and(|k| {
                     self.handle.files.on_remote(device_id, k)
                         || self.handle.streams.on_remote(device_id, k)
+                        || self.handle.phone_screen.on_remote(device_id, k)
+                        || self
+                            .handle
+                            .second_screen
+                            .on_remote(device_id, k, &self.handle.features)
                 }) {
                     None
                 } else {
@@ -1365,6 +1426,8 @@ impl DesktopUi {
             LinkEvent::PeerDisconnected { device_id } => {
                 // Canales (y con ellos los montajes) de ese PC.
                 self.handle.streams.peer_gone(device_id);
+                self.handle.phone_screen.peer_gone(device_id);
+                self.handle.second_screen.peer_gone(device_id);
                 self.proximity.on_disconnected(
                     device_id,
                     self.handle.features.settings.get().dynamic_lock,

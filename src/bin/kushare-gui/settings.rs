@@ -304,6 +304,13 @@ impl App {
             self.bt_adapter_row(c),
             self.switch_row(
                 c,
+                t("gui.settings.remote_input"),
+                Some(t("gui.settings.remote_input_detail")),
+                self.setting("remote-input"),
+                |on| Message::SetSetting("remote-input".into(), on),
+            ),
+            self.switch_row(
+                c,
                 t("gui.settings.phone_mpris"),
                 Some(t("gui.settings.phone_mpris_detail")),
                 self.setting("phone-mpris"),

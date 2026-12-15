@@ -383,6 +383,7 @@ fn draw_home(frame: &mut Frame, area: Rect, app: &App) {
         t("tui.keys_move"),
         t("tui.keys_media"),
         t("tui.keys_find"),
+        t("tui.keys_screens"),
         t("tui.keys_quit"),
     ] {
         lines.push(Line::from(help.to_string()));

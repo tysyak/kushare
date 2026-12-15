@@ -376,6 +376,55 @@ pub async fn run_doctor(pcs_only: bool) -> anyhow::Result<()> {
         r.fix("instala libpulse (pactl) con pipewire-pulse");
     }
 
+    r.section("Control remoto desde el teléfono (touchpad y teclado)");
+    let gnome = std::env::var("XDG_CURRENT_DESKTOP")
+        .unwrap_or_default()
+        .split(':')
+        .any(|d| d.eq_ignore_ascii_case("GNOME"));
+    if gnome {
+        r.line(
+            Level::Ok,
+            "GNOME: se usa su API RemoteDesktop (no hace falta /dev/uinput)",
+        );
+    } else {
+        match crate::link::remote_input::uinput_usable() {
+            Ok(()) => r.line(
+                Level::Ok,
+                "/dev/uinput accesible (ratón y teclas del teléfono)",
+            ),
+            Err(e) => {
+                r.line(
+                    Level::Warn,
+                    format!(
+                        "no se puede usar /dev/uinput ({e}): el teléfono no podrá mover el ratón"
+                    ),
+                );
+                r.fix("sudo modprobe uinput && sudo udevadm trigger --sysname-match=uinput (el paquete instala la regla udev)");
+            }
+        }
+    }
+
+    r.section("Pantallas teléfono ⇄ PC");
+    r.line(
+        Level::Info,
+        format!(
+            "segunda pantalla: {}",
+            crate::link::second_screen::SecondScreen::describe()
+        ),
+    );
+    if which("gst-launch-1.0") {
+        r.line(
+            Level::Ok,
+            "GStreamer instalado (vídeo H.264 de las pantallas)",
+        );
+    } else {
+        r.line(
+            Level::Warn,
+            "falta GStreamer (gst-launch-1.0): sin pantalla del teléfono ni segunda pantalla",
+        );
+        r.fix("instala gstreamer, gst-plugins-good, gst-plugins-bad, gst-plugins-ugly (x264) y gst-libav");
+    }
+
     r.section("Compartir internet (red Wi-Fi para el teléfono)");
     {
         use crate::link::hotspot_shared as hs;

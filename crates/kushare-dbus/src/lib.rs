@@ -252,6 +252,30 @@ pub trait Daemon {
     fn set_ringer(&self, peer: &str, mode: &str) -> zbus::Result<()>;
     /// Hace sonar el teléfono para encontrarlo (`ring = false`: lo para).
     fn find_phone(&self, peer: &str, ring: bool) -> zbus::Result<()>;
+    /// Pide al teléfono que se abra como segunda pantalla (`output` = espejo).
+    fn second_screen(&self, peer: &str, output: &str) -> zbus::Result<()>;
+    /// Cierra la segunda pantalla.
+    fn second_screen_stop(&self, peer: &str) -> zbus::Result<()>;
+    /// Bloquea la pantalla de un dispositivo vinculado (teléfono o PC).
+    fn lock_device(&self, peer: &str) -> zbus::Result<()>;
+    /// Escribe texto y/o pulsa una tecla en otro dispositivo.
+    fn send_key(
+        &self,
+        peer: &str,
+        key: &str,
+        text: &str,
+        modifiers: Vec<String>,
+    ) -> zbus::Result<()>;
+    /// Mueve el ratón de otro dispositivo (relativo), botones y rueda.
+    fn send_pointer(
+        &self,
+        peer: &str,
+        dx: f64,
+        dy: f64,
+        press: u32,
+        release: u32,
+        scroll_y: f64,
+    ) -> zbus::Result<()>;
     /// Cámaras del teléfono.
     fn cameras(&self, peer: &str) -> zbus::Result<Vec<CameraRow>>;
     /// Usa la cámara del teléfono como webcam; devuelve `/dev/videoN` o

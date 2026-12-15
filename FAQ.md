@@ -317,3 +317,21 @@ genera como si pulsaras su teclado, pero Android los corta a ~5 ms y algunos
 menús (p. ej. buzones en VoLTE) no los reconocen. Si el manos libres no está
 conectado y la llamada se oye en el PC (*Escuchar aquí*), van como sonido. Si
 no los reconoce, márcalos en el teléfono.
+
+## El touchpad del teléfono no mueve el ratón del PC
+
+`kushare doctor` lo dice en «Control remoto desde el teléfono». Casi siempre falta acceso a `/dev/uinput`: el
+paquete instala una regla udev, pero hace falta cerrar sesión y volver a entrar (o `sudo modprobe uinput` si el
+módulo no se cargó). Comprueba también que el ajuste *Control desde el teléfono* esté activado.
+
+## El PC no puede tocar ni escribir en el teléfono
+
+Para eso hay que activar el **servicio de accesibilidad de kushare** en el teléfono (*Ajustes → Permisos* de la
+app lleva allí). Ver la pantalla funciona sin él; tocarla, no. Android pide además permiso para grabar la pantalla
+cada vez que el PC quiere verla.
+
+## La segunda pantalla o la pantalla del teléfono no arrancan
+
+Las dos van solo por Wi-Fi (el enlace de datos): por Bluetooth no hay ancho de banda. Hace falta GStreamer con
+`x264enc` (gst-plugins-ugly) y `avdec_h264` (gst-libav). En niri no se pueden crear monitores virtuales: el teléfono
+refleja una pantalla.

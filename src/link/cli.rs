@@ -102,6 +102,37 @@ pub enum LinkCommand {
         device: String,
         output: Option<String>,
     },
+    /// Bloquea la pantalla de un dispositivo vinculado (teléfono o PC).
+    Lock { device: String },
+    /// Ve y controla la pantalla del teléfono en una ventana (como scrcpy;
+    /// solo por Wi-Fi).
+    PhoneScreen {
+        device: String,
+        #[arg(long, short)]
+        profile: Option<super::screen::Profile>,
+    },
+    /// Usa el teléfono como segunda pantalla de este PC (`--mirror X`:
+    /// reflejar esa pantalla; `--stop`: cerrarla).
+    SecondScreen {
+        device: String,
+        #[arg(long)]
+        mirror: Option<String>,
+        #[arg(long)]
+        stop: bool,
+    },
+    /// Escribe texto o pulsa una tecla en otro dispositivo
+    /// (`--key enter`, `--key c --mod ctrl`; en el teléfono también
+    /// `back`, `home-screen`, `recents`).
+    Type {
+        device: String,
+        /// Texto a escribir.
+        text: Option<String>,
+        #[arg(long)]
+        key: Option<String>,
+        /// ctrl, alt, shift, super (se puede repetir).
+        #[arg(long = "mod")]
+        modifiers: Vec<String>,
+    },
     /// Hace sonar el teléfono para encontrarlo, aunque esté en silencio
     /// (`--stop` lo para).
     Find {
@@ -800,6 +831,66 @@ pub async fn run(command: LinkCommand) -> anyhow::Result<()> {
                     println!("Salida: {}", out.1);
                 }
             }
+        }
+        LinkCommand::PhoneScreen { device, profile } => {
+            let profile = profile.unwrap_or_default();
+            let gui = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(|d| d.join("kushare-gui")))
+                .filter(|p| p.exists())
+                .unwrap_or_else(|| "kushare-gui".into());
+            println!(
+                "{}",
+                kushare_i18n::tf("cli.phone_screen_opening", &[("device", &device)])
+            );
+            let status = tokio::process::Command::new(gui)
+                .arg("--phone-screen")
+                .arg(&device)
+                .arg(profile.name())
+                .status()
+                .await?;
+            if !status.success() {
+                anyhow::bail!("kushare-gui --phone-screen terminó con {status}");
+            }
+        }
+        LinkCommand::SecondScreen {
+            device,
+            mirror,
+            stop,
+        } => {
+            if stop {
+                daemon.second_screen_stop(&device).await?;
+            } else {
+                daemon
+                    .second_screen(&device, mirror.as_deref().unwrap_or(""))
+                    .await?;
+                println!(
+                    "{}",
+                    kushare_i18n::tf("cli.second_screen_asked", &[("device", &device)])
+                );
+            }
+        }
+        LinkCommand::Lock { device } => {
+            daemon.lock_device(&device).await?;
+            println!("{}", kushare_i18n::tf("cli.locked", &[("device", &device)]));
+        }
+        LinkCommand::Type {
+            device,
+            text,
+            key,
+            modifiers,
+        } => {
+            if text.is_none() && key.is_none() {
+                anyhow::bail!("{}", kushare_i18n::t("cli.type_nothing"));
+            }
+            daemon
+                .send_key(
+                    &device,
+                    key.as_deref().unwrap_or(""),
+                    text.as_deref().unwrap_or(""),
+                    modifiers,
+                )
+                .await?;
         }
         LinkCommand::Find { device, stop } => {
             daemon.find_phone(&device, !stop).await?;

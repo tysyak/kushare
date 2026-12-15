@@ -65,7 +65,8 @@
     "screen_controlling": "{name} is controlling your screen",
     "screen_cut": "Disconnect",
     "screen_main": "Main screen",
-    "screen_output": "Screen {output}"
+    "screen_output": "Screen {output}",
+    "phone_screen_needs_wifi": "the phone screen only goes over Wi-Fi: the phone and the PC must be on the same network"
   },
   "gui": {
     "apps": {
@@ -173,7 +174,13 @@
       "ringer_silent": "Silent",
       "ringer_vibrate": "Vibrate",
       "subtitle": "Battery, ringer, calls, media and audio",
-      "unmute": "Unmute microphone"
+      "unmute": "Unmute microphone",
+      "view_screen": "View screen",
+      "second_screen": "Second screen",
+      "second_screen_stop": "Close second screen",
+      "second_screen_started": "Opening the second screen on the phone (needs Wi-Fi)…",
+      "lock": "Lock",
+      "locked": "Screen locked"
     },
     "photos": {
       "count": "{shown} of {total} photos · click one to open it",
@@ -247,7 +254,9 @@
       "side_panel": "Show phone panel",
       "side_panel_detail": "When the window is wide, the phone status and its notifications are always shown next to the page.",
       "bt_adapter": "Bluetooth adapter",
-      "bt_adapter_detail": "The one kushare uses with the phone. If you switch, first pair the phone over Bluetooth with the new adapter."
+      "bt_adapter_detail": "The one kushare uses with the phone. If you switch, first pair the phone over Bluetooth with the new adapter.",
+      "remote_input": "Control from the phone",
+      "remote_input_detail": "The phone can move the mouse, type and lock this PC (touchpad, keyboard and second screen in the app)."
     },
     "theme": {
       "dark": "Dark",
@@ -537,6 +546,17 @@
       "quality_detail": "Lossless image, up to 60 fps (~4 MiB/s with motion). For fast networks.",
       "balanced_detail": "Adapts to the network by itself, 30 fps (~1 MiB/s with motion).",
       "speed_detail": "More compression (low JPEG), 20 fps (~0.3 MiB/s with motion). For slow networks."
+    },
+    "phone_screen": {
+      "title": "{device} screen",
+      "connecting": "Connecting to the phone… (accept screen sharing on the phone)",
+      "ended": "Screen sharing stopped.",
+      "back": "Back",
+      "home": "Home",
+      "recents": "Recents",
+      "lock": "Lock",
+      "no_daemon": "the kushare daemon is not running",
+      "opening": "Opening the phone screen…"
     }
   },
   "tray": {
@@ -613,10 +633,15 @@
     "screen_of_pc": "a PC’s screen (main/all)",
     "screen_next": "next screen",
     "screen_profile": "Screen profile: {profile} (used when opening it)",
-    "profile": "profile"
+    "profile": "profile",
+    "keys_screens": "L: lock the phone · W: view its screen (window) · Y: second screen (open/close)"
   },
   "cli": {
     "screen_no_outputs": "The other PC has no screens (Wayland session?)",
-    "screen_waiting": "Opening the viewer ({profile} profile)… {device} is asked for permission (unless “always” was given)."
+    "screen_waiting": "Opening the viewer ({profile} profile)… {device} is asked for permission (unless “always” was given).",
+    "locked": "{device} screen locked.",
+    "type_nothing": "Give some text or a key (--key).",
+    "phone_screen_opening": "Opening the {device} screen… (accept sharing it on the phone)",
+    "second_screen_asked": "{device} will open as a second screen (hold it in landscape)."
   }
 }

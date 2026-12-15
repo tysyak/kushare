@@ -664,6 +664,16 @@ impl Features {
             | F::StreamOpen(_)
             | F::StreamData(_)
             | F::StreamClose(_)
+            // Control remoto y vídeo de pantallas (ver `remote_input`,
+            // `phone_screen` y `second_screen`).
+            | F::PointerInput(_)
+            | F::KeyInput(_)
+            | F::TouchInput(_)
+            | F::ScreenVideoStart(_)
+            | F::ScreenVideoStop(_)
+            | F::ScreenVideo(_)
+            | F::ScreenVideoAck(_)
+            | F::ScreenVideoState(_)
             | F::LanStatus(_) => return None,
         };
         drop(peers);

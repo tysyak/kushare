@@ -229,6 +229,27 @@ kushare screen REIMU9 --profile velocidad      # calidad | equilibrado | velocid
 - En la GUI: *Enviar archivos* y la fila *Pantallas* en la tarjeta del PC, y la página *Carpetas*. En la TUI: `e`,
   `v`/`V` en *Dispositivos* y la pestaña *Carpetas*.
 
+## Teléfono como touchpad, pantalla del teléfono y segunda pantalla
+
+- **Touchpad y teclado**: la pantalla *Touchpad* de la app mueve el ratón y escribe en el PC (también por
+  Bluetooth). El PC usa `/dev/uinput` (regla udev `70-kushare-uinput.rules` del paquete; tras instalar, vuelve a
+  entrar en la sesión) y el teclado virtual de Wayland para el texto; en GNOME, su API RemoteDesktop. Ajuste
+  *Control desde el teléfono* (`remote-input`).
+- **Bloquear**: `kushare lock <dispositivo>` (o *Bloquear* en la página *Teléfono*); desde la app se bloquea el PC.
+- **Ver el teléfono** (como scrcpy): `kushare phone-screen <teléfono> [--profile calidad|equilibrado|velocidad]`.
+  Para controlarlo hay que activar el servicio de accesibilidad de kushare en el teléfono.
+- **Segunda pantalla**: `kushare second-screen <teléfono> [--mirror SALIDA] [--stop]`, o desde la app.
+
+| Escritorio | Qué ve el teléfono |
+|---|---|
+| Hyprland, sway | un monitor virtual nuevo del tamaño del teléfono (se quita al cerrar) |
+| GNOME | un monitor virtual de Mutter (`RecordVirtual`) |
+| KDE Plasma 6 | un monitor virtual del portal (pregunta la primera vez) |
+| niri y otros | una pantalla real reflejada |
+
+Todo el vídeo es H.264 por Wi-Fi y necesita GStreamer (`x264enc` para codificar, `avdec_h264` para ver el teléfono;
+`KUSHARE_H264_ENCODER` cambia el codificador, p. ej. `vah264enc`).
+
 ## Compartir internet (red Wi-Fi para el teléfono)
 
 El PC puede crear su propia red Wi-Fi y compartir su internet con el teléfono **sin desconectarse de su red**:

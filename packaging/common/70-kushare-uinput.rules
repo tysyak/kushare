@@ -1,0 +1,3 @@
+# kushare: el teléfono como touchpad/teclado (dispositivo uinput) para
+# quien tenga la sesión activa.
+KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", OPTIONS+="static_node=uinput"
