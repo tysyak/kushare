@@ -109,12 +109,110 @@ lo acepta aquí sin preguntar.
 .BI "unpair " DISPOSITIVO
 Olvida un dispositivo emparejado, en ambos lados.
 .TP
+.BI "send\-to " "DISPOSITIVO ARCHIVO" \fR...\fP
+Manda archivos a otro PC emparejado por el enlace (cifrado y autenticado; no
+se confirma allí). Llegan a su carpeta de Descargas (si el nombre ya existe,
+con « (1)»), con el SHA-256 comprobado; los dos PCs avisan al terminar. Va
+por el enlace ya abierto, así que basta con que uno de los dos pueda conectar
+con el otro. Para teléfonos, usa Quick Share o
+.BR send\-bt .
+.TP
+.BR share " [" add " \fICARPETA\fP [" \-\-name " \fINOMBRE\fP] [" \-\-rw "] | " remove " \fINOMBRE\fP]"
+Carpetas que este PC comparte con sus otros PCs emparejados (sin argumentos, las
+lista). Por defecto son de solo lectura;
+.B \-\-rw
+permite escribir. Los otros PCs solo ven estas carpetas, como
+.IR /kushare/<nombre> ,
+servidas con
+.BR sftp\-server " y " rsync
+dentro de una jaula de
+.BR bwrap (1);
+nada más del disco.
+.TP
+.BI "mount " "DISPOSITIVO" " \fR[\fPCARPETA\fR]\fP"
+Monta las carpetas compartidas de otro PC con
+.BR sshfs (1)
+por el enlace (por defecto en
+.IR ~/kushare/<nombre> ,
+que debe estar vacía). Se desmonta al desconectar el PC o al cerrar el daemon.
+.TP
+.BI "umount " DISPOSITIVO
+Desmonta lo que
+.B mount
+montó.
+.TP
+.BR sync " [" add " \fIDISPOSITIVO LOCAL REMOTA\fP [" \-\-pull "] [" \-\-delete "] | " run " [\fIN\fP] | " remove " \fIN\fP]"
+Carpetas sincronizadas con
+.BR rsync (1)
+(sin argumentos, las lista numeradas).
+.I REMOTA
+es una ruta dentro de las carpetas compartidas del otro PC (p. ej.
+.IR Fotos/2026 ).
+Por defecto se manda la carpeta local;
+.B \-\-pull
+la trae del otro PC y
+.B \-\-delete
+borra en el destino lo que no esté en el origen.
+.B run
+sin número las sincroniza todas; sale con error si alguna falla.
+.TP
+.BI "rsh " "DISPOSITIVO" " rsync" " ..."
+«Shell remota» para
+.BR "rsync \-e \(dqkushare rsh\(dq" :
+abre un canal por el enlace hacia el otro PC, que solo ejecuta
+.B rsync \-\-server
+dentro de su jaula. Lo usa
+.BR "kushare sync" ;
+también sirve a mano, p. ej.
+.BR "rsync \-a \-e \(dqkushare rsh\(dq REIMU9:Fotos/ ./fotos/" .
+.TP
+.BI "screen " "DISPOSITIVO" " \fR[\fP\-\-output \fISALIDA\fP|all\fR] [\fP\-\-view\-only\fR] [\fP\-\-list\fR] [\fP\-\-switch \fIX\fP\fR] [\fP\-\-profile \fIP\fP\fR]\fP"
+Ve y controla la pantalla de otro PC emparejado: abre un visor VNC
+.RB ( vncviewer ,
+.BR remmina " o " krdc ;
+o el de
+.BR KUSHARE_VNC_VIEWER ,
+con
+.I {port}
+donde va el puerto) contra un puerto local que lleva la conexión por el enlace.
+El otro PC pide permiso con una notificación (Permitir, Permitir siempre,
+Rechazar) y, mientras dura, muestra un aviso con «Cortar». Allí corre un
+.BR wayvnc (1)
+por conexión, solo mientras dura.
+.B \-\-list
+muestra sus pantallas;
+.B \-\-output all
+abre una ventana por pantalla;
+.B \-\-view\-only
+no manda teclado ni ratón;
+.BI \-\-switch " PANTALLA"
+(o
+.BR next )
+cambia en caliente la ventana ya abierta a otra pantalla, sin reconectar.
+.BI \-\-profile " calidad" \fR|\fP equilibrado \fR|\fP velocidad
+elige calidad o fluidez y se recuerda para ese PC (por defecto, equilibrado):
+.B calidad
+manda la imagen sin pérdidas y hasta 60 fps (~4 MiB/s con movimiento),
+.B equilibrado
+deja que el visor se ajuste a la red, a 30 fps (~1 MiB/s), y
+.B velocidad
+comprime más (JPEG de baja calidad) a 20 fps (~0,3 MiB/s). La calidad de imagen
+solo se puede ajustar con TigerVNC; con otros visores el perfil solo cambia los fps. Los permisos permanentes están en
+.IR ~/.config/kushare/screen.toml .
+.TP
 .B quit
 Cierra el daemon en marcha.
 .TP
 .B doctor
 Diagnostica los problemas típicos (puerto, cortafuegos, mDNS, Bluetooth,
-notificaciones, audio) y dice cómo arreglarlos.
+notificaciones, audio, otros PCs) y dice cómo arreglarlos.
+.TP
+.B doctor \-\-pcs
+Solo la parte de otros PCs con kushare: si se ven en la red, si están en la
+misma subred, si su puerto del enlace es alcanzable desde aquí (con la
+latencia) y si están instaladas las herramientas para archivos, carpetas
+sincronizadas y pantalla remota (rsync, sshfs, wayvnc, un visor VNC). La
+dirección contraria se comprueba con la misma orden en el otro PC.
 .SS Notificaciones
 .TP
 .BI "notif on" \fR|\fPoff " DISPOSITIVO" \fR\ [\fPin\fR|\fPout\fR|\fPboth\fR]\fP

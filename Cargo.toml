@@ -44,7 +44,7 @@ path = "src/main.rs"
 
 [dependencies]
 libc = "0.2"
-tokio = { workspace = true, features = ["process"] }
+tokio = { workspace = true, features = ["process", "io-std"] }
 anyhow = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
@@ -93,7 +93,10 @@ extended-description = "Cliente nativo open-source del protocolo Quick Share (an
 # Sin libgtk-3: el tray usa el backend ksni (StatusNotifierItem sobre
 # D-Bus vía zbus, puro Rust) y el selector de archivos usa el backend
 # xdg-desktop-portal de rfd, ninguno de los dos enlaza GTK.
-depends = "libdbus-1-3, libbluetooth3, libwayland-client0, libxkbcommon0"
+# rsync, sshfs, bubblewrap y openssh-sftp-server: archivos, montaje y
+# carpetas sincronizadas entre PCs (`kushare share|mount|sync`); wayvnc y
+# tigervnc-viewer: la pantalla de otro PC (`kushare screen`).
+depends = "libdbus-1-3, libbluetooth3, libwayland-client0, libxkbcommon0, rsync, sshfs, bubblewrap, openssh-sftp-server, wayvnc, tigervnc-viewer"
 recommends = "zenity, xdg-desktop-portal, hostapd, iw, network-manager, adb"
 section = "net"
 priority = "optional"
@@ -142,7 +145,10 @@ assets = [
     { source = "packaging/man/en/kushare-gui.1", dest = "/usr/share/man/man1/kushare-gui.1", mode = "644", doc = true },
     { source = "packaging/man/es/kushare-gui.1", dest = "/usr/share/man/es/man1/kushare-gui.1", mode = "644", doc = true },
 ]
-requires = { "dbus-libs" = "*", "bluez-libs" = "*", "libwayland-client" = "*", "libxkbcommon" = "*" }
+# rsync, fuse-sshfs, bubblewrap y openssh-server (trae sftp-server): archivos,
+# montaje y carpetas sincronizadas entre PCs (`kushare share|mount|sync`);
+# wayvnc y tigervnc: la pantalla de otro PC (`kushare screen`).
+requires = { "dbus-libs" = "*", "bluez-libs" = "*", "libwayland-client" = "*", "libxkbcommon" = "*", "rsync" = "*", "fuse-sshfs" = "*", "bubblewrap" = "*", "openssh-server" = "*", "wayvnc" = "*", "tigervnc" = "*" }
 
 # Binario más pequeño y algo más rápido: optimización entre crates (LTO) y
 # una sola unidad de código. Compila más lento, solo afecta a --release.

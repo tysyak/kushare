@@ -12,8 +12,8 @@ use ratatui::widgets::{
 };
 
 /// Violeta de kushare, legible sobre fondo oscuro y claro.
-const ACCENT: Color = Color::Rgb(0xC7, 0x7D, 0xFF);
-const DIM: Color = Color::Gray;
+pub const ACCENT: Color = Color::Rgb(0xC7, 0x7D, 0xFF);
+pub const DIM: Color = Color::Gray;
 const ERROR: Color = Color::Rgb(0xFF, 0x8A, 0x80);
 /// Ancho mínimo de la terminal para mostrar el panel del teléfono al lado.
 const PANEL_MIN_WIDTH: u16 = 100;
@@ -91,7 +91,7 @@ fn draw_call_bar(frame: &mut Frame, area: Rect, app: &App, call: &kushare_dbus::
     );
 }
 
-fn block(title: &str) -> Block<'_> {
+pub fn block(title: &str) -> Block<'_> {
     Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
@@ -109,7 +109,7 @@ fn draw_tabs(frame: &mut Frame, area: Rect, app: &App) {
         .enumerate()
         .map(|(i, tab)| match tab {
             // Sin número: se llega con Tab/flechas.
-            Tab::Plugins => Line::from(tab.label()),
+            Tab::Plugins | Tab::Folders => Line::from(tab.label()),
             _ => Line::from(format!("{} {}", (i + 1) % 10, tab.label())),
         })
         .collect();
@@ -329,7 +329,7 @@ fn draw_page(frame: &mut Frame, area: Rect, app: &App) {
     }
     let needs_phone = !matches!(
         app.tab,
-        Tab::Home | Tab::Devices | Tab::Clipboard | Tab::Qr | Tab::Plugins
+        Tab::Home | Tab::Devices | Tab::Clipboard | Tab::Qr | Tab::Plugins | Tab::Folders
     );
     if needs_phone && app.phone().is_none() {
         let p = Paragraph::new(vec![
@@ -352,6 +352,7 @@ fn draw_page(frame: &mut Frame, area: Rect, app: &App) {
         Tab::Camera => draw_camera(frame, area, app),
         Tab::Qr => draw_qr(frame, area, app),
         Tab::Plugins => draw_plugins(frame, area, app),
+        Tab::Folders => crate::folders::draw(frame, area, app),
     }
 }
 
@@ -653,7 +654,15 @@ fn draw_devices(frame: &mut Frame, area: Rect, app: &App) {
     if !app.peers.is_empty() {
         state.select(Some(app.sel("devices")));
     }
-    let title = format!("{} · s {}", t("gui.nav.devices"), t("tui.scan"));
+    let title = format!(
+        "{} · s {} · e {} · v/V {} · o {} · p {}",
+        t("gui.nav.devices"),
+        t("tui.scan"),
+        t("tui.send_to_pc"),
+        t("tui.screen_of_pc"),
+        t("tui.screen_next"),
+        t("tui.profile")
+    );
     frame.render_stateful_widget(
         List::new(items)
             .block(block(&title))
@@ -930,7 +939,9 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
             InputKind::Sms => t("tui.input_sms"),
             InputKind::Dial => t("tui.input_dial"),
             InputKind::Reply(..) => t("tui.input_reply"),
-            InputKind::SendPath => t("tui.input_path"),
+            InputKind::SendPath | InputKind::SendPathPc(..) => t("tui.input_path"),
+            InputKind::SharePath(_) => t("tui.input_folder"),
+            InputKind::NewSync(..) => t("tui.input_sync"),
             InputKind::HotspotSsid => t("gui.hotspot.ssid"),
             InputKind::HotspotPassword => t("gui.hotspot.password"),
         };

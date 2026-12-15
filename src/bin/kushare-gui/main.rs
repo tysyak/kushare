@@ -10,6 +10,7 @@ mod camera;
 mod clip;
 mod daemon;
 mod dialogs;
+mod folders;
 mod gallery;
 mod home;
 mod hotspot;
@@ -19,6 +20,7 @@ mod notifs;
 mod panel;
 mod phone;
 mod plugins;
+mod remote_screen;
 mod reply;
 mod settings;
 mod sms;
@@ -168,6 +170,7 @@ enum Screen {
     Clipboard,
     Camera,
     Plugins,
+    Folders,
     Send,
     Settings,
 }
@@ -245,6 +248,8 @@ struct App {
     clip: clip::ClipState,
     camera: camera::CameraState,
     plugins: plugins::PluginsState,
+    folders: folders::FoldersState,
+    remote_screen: remote_screen::ScreenState,
     hotspot: hotspot::HotspotState,
     viewer: Option<viewer::Viewer>,
     /// Ajustes del daemon: (nombre, activado).
@@ -313,6 +318,9 @@ enum Message {
     },
     CloseApps,
     // envío
+    /// Elegir archivos para otro PC (id, nombre) y mandarlos por el enlace.
+    PickFilesForPc(String, String),
+    FilesPickedForPc(String, String, Option<Vec<PathBuf>>),
     PickFile,
     FilePicked(Option<PathBuf>),
     SendTo {
@@ -332,7 +340,8 @@ enum Message {
     DismissToast,
     /// Se cumplió el tiempo del aviso emergente número n.
     ToastExpired(u64),
-    RunDoctor,
+    /// `true`: solo la parte de otros PCs (`kushare doctor --pcs`).
+    RunDoctor(bool),
     DoctorDone(String),
     CloseDoctor,
     // teléfono
@@ -396,6 +405,8 @@ enum Message {
     Clip(clip::Msg),
     Camera(camera::Msg),
     Plugins(plugins::Msg),
+    Folders(folders::Msg),
+    RemoteScreen(remote_screen::Msg),
     Hotspot(hotspot::Msg),
     Viewer(viewer::Msg),
     /// Abrir *Mensajes* con un SMS nuevo (o la conversación) para este número.
@@ -439,6 +450,7 @@ impl App {
                 Ok("clipboard") => Screen::Clipboard,
                 Ok("camera") => Screen::Camera,
                 Ok("plugins") => Screen::Plugins,
+                Ok("folders") => Screen::Folders,
                 Ok("devices") => Screen::Devices,
                 Ok("settings") => Screen::Settings,
                 _ => Screen::Home,
@@ -461,6 +473,8 @@ impl App {
             clip: Default::default(),
             camera: Default::default(),
             plugins: Default::default(),
+            folders: Default::default(),
+            remote_screen: Default::default(),
             hotspot: Default::default(),
             viewer: None,
             daemon_settings: Vec::new(),
@@ -788,6 +802,8 @@ impl App {
                         tasks.push(Task::done(Message::Notifs(notifs::Msg::Load)));
                     }
                 }
+                // Pantallas de los PCs que se acaban de conectar (para el clic directo).
+                tasks.extend(self.screens_to_load());
                 Task::batch(tasks)
             }
             Message::Snapshot(Err(err)) => {
@@ -841,6 +857,7 @@ impl App {
                     Screen::Clipboard => return Task::done(Message::Clip(clip::Msg::Load)),
                     Screen::Camera => return Task::done(Message::Camera(camera::Msg::Load)),
                     Screen::Plugins => return Task::done(Message::Plugins(plugins::Msg::Load)),
+                    Screen::Folders => return Task::done(Message::Folders(folders::Msg::Load)),
                     Screen::Phone => {
                         let mut tasks = vec![Task::done(Message::LoadLocalAudio)];
                         for p in self.phone_peers() {
@@ -948,6 +965,36 @@ impl App {
                 self.app_filter = None;
                 Task::none()
             }
+            Message::PickFilesForPc(peer, name) => Task::perform(
+                async {
+                    rfd::AsyncFileDialog::new()
+                        .pick_files()
+                        .await
+                        .map(|files| files.iter().map(|f| f.path().to_path_buf()).collect())
+                },
+                move |files| Message::FilesPickedForPc(peer.clone(), name.clone(), files),
+            ),
+            Message::FilesPickedForPc(peer, name, files) => {
+                let Some(files) = files.filter(|f| !f.is_empty()) else {
+                    return Task::none();
+                };
+                let label = if files.len() == 1 {
+                    files[0]
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_default()
+                } else {
+                    tf("gui.devices.n_files", &[("n", &files.len())])
+                };
+                let paths: Vec<String> = files
+                    .iter()
+                    .map(|f| f.to_string_lossy().into_owned())
+                    .collect();
+                self.call(
+                    tf("gui.toast.sending", &[("file", &label), ("name", &name)]),
+                    move |d| async move { d.send_files(&peer, paths).await },
+                )
+            }
             Message::PickFile => Task::perform(
                 async {
                     rfd::AsyncFileDialog::new()
@@ -1046,9 +1093,9 @@ impl App {
                 }
                 Task::none()
             }
-            Message::RunDoctor => {
+            Message::RunDoctor(pcs) => {
                 self.doctor = Some(String::new());
-                Task::perform(daemon::doctor(), Message::DoctorDone)
+                Task::perform(daemon::doctor(pcs), Message::DoctorDone)
             }
             Message::DoctorDone(report) => {
                 self.doctor = Some(report);
@@ -1248,6 +1295,8 @@ impl App {
             Message::Clip(m) => self.clip_update(m),
             Message::Camera(m) => self.camera_update(m),
             Message::Plugins(m) => self.plugins_update(m),
+            Message::Folders(m) => self.folders_update(m),
+            Message::RemoteScreen(m) => self.screen_update(m),
             Message::Hotspot(m) => self.hotspot_update(m),
             Message::Viewer(m) => self.viewer_update(m),
             Message::Key(key) => {
@@ -1445,6 +1494,7 @@ impl App {
             Screen::Clipboard => self.clip_view(c),
             Screen::Camera => self.camera_view(c),
             Screen::Plugins => self.plugins_view(c),
+            Screen::Folders => self.folders_view(c),
             Screen::Send => self.send(c),
             Screen::Settings => self.settings(c),
         };
@@ -1546,6 +1596,7 @@ impl App {
             (Icon::Clipboard, t("gui.nav.clipboard"), Screen::Clipboard),
             (Icon::Camera, t("gui.nav.camera"), Screen::Camera),
             (Icon::Apps, t("gui.nav.plugins"), Screen::Plugins),
+            (Icon::Folder, t("gui.nav.folders"), Screen::Folders),
             (Icon::Send, t("gui.nav.send"), Screen::Send),
             (Icon::Devices, t("gui.nav.devices"), Screen::Devices),
             (Icon::Settings, t("gui.nav.settings"), Screen::Settings),
@@ -1556,6 +1607,10 @@ impl App {
         // Sin plugins instalados la página no sale.
         if self.local_plugins().next().is_none() {
             items.retain(|(_, _, s)| *s != Screen::Plugins);
+        }
+        // Solo con otro PC emparejado.
+        if self.pc_peers().is_empty() {
+            items.retain(|(_, _, s)| *s != Screen::Folders);
         }
         items
     }

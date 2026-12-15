@@ -16,7 +16,11 @@ license=('GPL-3.0-or-later')
 # !lto: el LTO de makepkg deja el código C de `ring` (TLS del actualizador) como
 # bitcode de GCC que lld no sabe enlazar ("undefined symbol: ring_core_…").
 options=('!lto')
-depends=('dbus' 'bluez' 'wayland' 'libxkbcommon')
+# rsync, sshfs, bubblewrap y openssh (sftp-server): archivos, montaje y
+# carpetas sincronizadas entre PCs (`kushare share|mount|sync`); wayvnc y
+# tigervnc (vncviewer): ver y controlar la pantalla de otro PC (`kushare screen`).
+depends=('dbus' 'bluez' 'wayland' 'libxkbcommon' 'rsync' 'sshfs' 'bubblewrap' 'openssh'
+         'wayvnc' 'tigervnc')
 optdepends=('yazi: selector de archivos en kushare-tui (pantalla Enviar)'
             'zenity: responder notificaciones del teléfono si el servidor no tiene inline-reply'
             'kdialog: alternativa a zenity'

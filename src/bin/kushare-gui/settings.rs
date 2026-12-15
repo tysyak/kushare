@@ -406,7 +406,7 @@ impl App {
                     ))
                     .padding(Padding::from([10, 22]))
                     .style(style::button(c, ButtonKind::Tonal))
-                    .on_press(Message::RunDoctor),
+                    .on_press(Message::RunDoctor(false)),
                 ]
                 .spacing(16)
                 .align_y(Alignment::Center),

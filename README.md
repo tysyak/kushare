@@ -201,6 +201,34 @@ No hace falta `mpris-proxy` de BlueZ (si lo usas, verás el reproductor dos vece
 - **Bajo consumo**: no hay escaneo continuo; el keepalive por Bluetooth es de 4 min (la propia pila Bluetooth detecta si el otro dispositivo se aleja).
 - **Convivencia con KDE Connect / GSConnect**: sus notificaciones no se reenvían (son las del propio teléfono, o ecos), y kushare nunca reenvía una notificación que lleve la firma de uno de sus espejos. Usar ambos a la vez provocaba un bucle infinito antes de estas dos protecciones; aun así, si los dos sincronizan notificaciones verás cada una duplicada.
 
+## Entre dos PCs
+
+Dos PCs con kushare se emparejan igual que con el teléfono (*Dispositivos → Buscar* o `kushare pair`). Todo va por el
+enlace ya abierto, cifrado y autenticado, así que basta con que **uno** de los dos pueda conectar con el otro
+(`kushare doctor --pcs` dice si se ven, la latencia y qué falta).
+
+```sh
+kushare send-to REIMU9 foto.jpg video.mp4      # archivos (llegan a Descargas, SHA-256 comprobado)
+kushare share add ~/Fotos                      # lo que ve el otro PC (solo lectura; --rw para escribir)
+kushare mount REIMU9                           # sus carpetas en ~/kushare/REIMU9 (sshfs)
+kushare sync add REIMU9 ~/fotos Fotos --pull   # par de carpetas con rsync; luego: kushare sync run
+kushare screen REIMU9 --output all             # ver y controlar sus pantallas (VNC; allí se pide permiso)
+kushare screen REIMU9 --switch next            # la ventana abierta pasa a su siguiente pantalla
+kushare screen REIMU9 --profile velocidad      # calidad | equilibrado | velocidad (se recuerda por PC)
+```
+
+- El otro PC solo ve las carpetas compartidas, servidas con `sftp-server` o `rsync --server` dentro de una jaula de
+  bubblewrap; no hay shell remota.
+- La pantalla usa `wayvnc` en el PC controlado (uno por conexión, solo mientras dura) y un visor VNC en el otro
+  (TigerVNC, Remmina o KRDC; `KUSHARE_VNC_VIEWER="visor … {port}"` para otro). Cada vez se pide permiso con una
+  notificación, salvo «Permitir siempre» (`~/.config/kushare/screen.toml`), y mientras dura hay un aviso con *Cortar*.
+  `--view-only` no manda teclado ni ratón. Perfiles: *Calidad* (sin pérdidas, 60 fps, ~4 MiB/s con movimiento),
+  *Equilibrado* (automático, 30 fps, ~1 MiB/s) y *Velocidad* (JPEG bajo, 20 fps, ~0,3 MiB/s).
+- En la GUI, la tarjeta del PC dibuja sus monitores como están colocados: un clic abre uno y, con la ventana
+  abierta, un clic en otro la cambia en caliente.
+- En la GUI: *Enviar archivos* y la fila *Pantallas* en la tarjeta del PC, y la página *Carpetas*. En la TUI: `e`,
+  `v`/`V` en *Dispositivos* y la pestaña *Carpetas*.
+
 ## Compartir internet (red Wi-Fi para el teléfono)
 
 El PC puede crear su propia red Wi-Fi y compartir su internet con el teléfono **sin desconectarse de su red**:

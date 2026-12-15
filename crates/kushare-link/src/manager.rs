@@ -192,6 +192,8 @@ pub struct PeerInfo {
     pub bulk_transport: Option<String>,
     /// Dirección Bluetooth conocida del peer (para reconectar por RFCOMM).
     pub bt_address: Option<String>,
+    /// Última dirección `ip:puerto` en la que se vio su enlace (mDNS o Hello).
+    pub last_tcp_addr: Option<String>,
     pub outgoing_enabled: bool,
     pub incoming_enabled: bool,
     pub outgoing_blocked: Vec<String>,
@@ -679,6 +681,14 @@ impl LinkManager {
                         hello.device_kind.clone(),
                         peer_key_hex,
                     );
+                    // Entre dos PCs las notificaciones empiezan apagadas: lo
+                    // normal es que uno esté delante de los dos y saldrían
+                    // repetidas. Se encienden desde Dispositivos. (Los dos
+                    // lados llegan aquí con el mismo valor inicial.)
+                    if local.kind == "desktop" && hello.device_kind == "desktop" {
+                        record.outgoing = Versioned::initial(false);
+                        record.incoming = Versioned::initial(false);
+                    }
                     // Re-emparejar con un peer conocido conserva lo útil.
                     if let Some(old) = self
                         .inner
@@ -1637,6 +1647,29 @@ impl LinkManager {
         self.send_feature_wait(peer_id, feature).await
     }
 
+    /// Para flujos largos (archivos): encola en cuanto haya menos de
+    /// `max_ahead` mensajes por delante. Más rápido que
+    /// [`send_feature_idle`](Self::send_feature_idle), que espera la cola
+    /// vacía, y aun así un mensaje urgente solo espera `max_ahead` trozos.
+    pub async fn send_feature_paced(
+        &self,
+        peer_id: &str,
+        feature: pb::Feature,
+        max_ahead: usize,
+    ) -> anyhow::Result<()> {
+        loop {
+            let free = self
+                .lane(peer_id, &feature)
+                .map(|lane| lane.capacity())
+                .ok_or_else(|| anyhow::anyhow!("{peer_id} no está conectado"))?;
+            if OUTBOUND_QUEUE.saturating_sub(free) < max_ahead {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
+        self.send_feature_wait(peer_id, feature).await
+    }
+
     /// Manda un mensaje de función extra a todos los peers conectados.
     pub fn broadcast_feature(&self, feature: pb::Feature) {
         let ids: Vec<String> = self
@@ -1813,6 +1846,7 @@ impl LinkManager {
                     transport: link.map(|l| l.transport.clone()),
                     bulk_transport: bulk.get(&rec.device_id).map(|l| l.transport.clone()),
                     bt_address: rec.bt_address.clone(),
+                    last_tcp_addr: rec.last_tcp_addr.clone(),
                     outgoing_enabled: rec.outgoing.value,
                     incoming_enabled: rec.incoming.value,
                     outgoing_blocked: rec.outgoing_blocked.value.iter().cloned().collect(),
@@ -1991,6 +2025,7 @@ pub fn is_heavy(feature: &pb::Feature) -> bool {
                 | F::ContactPhotos(_)
                 | F::WebcamFrame(_)
                 | F::MicAudio(_)
+                | F::FileChunk(_)
         )
     )
 }

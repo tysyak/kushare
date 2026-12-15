@@ -276,7 +276,19 @@ impl App {
                 .padding(Padding::from([10, 20]))
                 .style(style::button(c, ButtonKind::Tonal))
                 .on_press_maybe((running && !self.snapshot.scanning).then_some(Message::Scan)),
+                button(
+                    row![
+                        Icon::Wifi.view(18.0, c.on_secondary_container),
+                        text(t("gui.devices.network_check")).font(SEMIBOLD)
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center)
+                )
+                .padding(Padding::from([10, 20]))
+                .style(style::button(c, ButtonKind::Tonal))
+                .on_press_maybe(running.then_some(Message::RunDoctor(true))),
             ]
+            .spacing(8)
             .align_y(Alignment::Center),
         );
         if self.snapshot.discovered.is_empty() {
@@ -411,7 +423,24 @@ impl App {
         ]
         .spacing(18)
         .align_y(Alignment::Center);
-        let send_button: Element<'_, Message> = if p.bt_address.is_empty() {
+        let send_button: Element<'_, Message> = if p.kind == "desktop" {
+            // Otro PC: varios archivos por el enlace (sin confirmar allí).
+            button(
+                row![
+                    Icon::Send.view(16.0, c.on_secondary_container),
+                    text(t("gui.devices.send_files")).font(SEMIBOLD)
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .padding(Padding::from([9, 18]))
+            .style(style::button(c, ButtonKind::Tonal))
+            .on_press_maybe(
+                p.connected
+                    .then(|| Message::PickFilesForPc(p.id.clone(), p.name.clone())),
+            )
+            .into()
+        } else if p.bt_address.is_empty() {
             space().into()
         } else {
             button(
@@ -478,6 +507,7 @@ impl App {
                 .spacing(10)
                 .align_y(Alignment::Center),
             ]
+            .extend((p.kind == "desktop" && p.connected).then(|| self.screen_row(c, p)))
             .spacing(10),
         )
         .padding(26)

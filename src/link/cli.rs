@@ -56,6 +56,13 @@ pub enum LinkCommand {
     },
     /// Olvida un dispositivo emparejado (en ambos lados).
     Unpair { device: String },
+    /// Manda archivos a otro PC emparejado por el enlace (cifrado, sin
+    /// confirmar allí; llegan a su carpeta de Descargas).
+    SendTo {
+        device: String,
+        #[arg(required = true)]
+        files: Vec<std::path::PathBuf>,
+    },
     /// Activa o desactiva las notificaciones con un dispositivo.
     Notif {
         state: Toggle,
@@ -175,6 +182,51 @@ pub enum LinkCommand {
         #[command(subcommand)]
         action: WebcamAction,
     },
+    /// Carpetas que este PC comparte con los otros PCs emparejados (para que
+    /// las exploren, monten o sincronicen). Sin argumentos, las lista.
+    Share {
+        #[command(subcommand)]
+        action: Option<ShareAction>,
+    },
+    /// Monta las carpetas compartidas de otro PC (por defecto en `~/kushare/<PC>`).
+    Mount {
+        device: String,
+        dir: Option<std::path::PathBuf>,
+    },
+    /// Desmonta otro PC montado con `kushare mount`.
+    Umount { device: String },
+    /// Carpetas sincronizadas con otro PC (rsync por el enlace). Sin
+    /// argumentos, las lista.
+    Sync {
+        #[command(subcommand)]
+        action: Option<SyncAction>,
+    },
+    /// Para `rsync -e "kushare rsh"`: lleva la orden `rsync --server` del
+    /// otro lado por el enlace (no es una shell: solo rsync, en la jaula).
+    Rsh {
+        host: String,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        command: Vec<String>,
+    },
+    /// Ver y controlar la pantalla de otro PC (VNC por el enlace; allí se pide permiso).
+    Screen {
+        device: String,
+        /// Pantalla del otro PC (`--list` las muestra); `all` abre una ventana por pantalla.
+        #[arg(long, short)]
+        output: Option<String>,
+        /// Solo ver, sin teclado ni ratón.
+        #[arg(long)]
+        view_only: bool,
+        /// Lista las pantallas del otro PC.
+        #[arg(long)]
+        list: bool,
+        /// Cambia en caliente la ventana ya abierta a otra pantalla (`next` = la siguiente).
+        #[arg(long, value_name = "PANTALLA")]
+        switch: Option<String>,
+        /// Calidad o fluidez (se recuerda para ese PC; por defecto, el último usado).
+        #[arg(long, short)]
+        profile: Option<super::screen::Profile>,
+    },
     /// Compartir internet: el PC crea una red Wi-Fi para el teléfono (QR para conectarse).
     Hotspot {
         #[command(subcommand)]
@@ -244,6 +296,43 @@ pub enum WebcamAction {
     },
     Stop,
     Status,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ShareAction {
+    /// Comparte una carpeta (de solo lectura salvo con `--rw`).
+    Add {
+        path: std::path::PathBuf,
+        /// Nombre con el que la ve el otro PC (por defecto, el de la carpeta).
+        #[arg(long)]
+        name: Option<String>,
+        /// El otro PC puede escribir, borrar y sincronizar hacia ella.
+        #[arg(long)]
+        rw: bool,
+    },
+    /// Deja de compartirla (por su nombre).
+    Remove { name: String },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum SyncAction {
+    /// Nuevo par: carpeta local ↔ carpeta compartida del otro PC
+    /// (`Musica` o `Musica/2026`). Por defecto copia de este PC al otro.
+    Add {
+        device: String,
+        local: std::path::PathBuf,
+        remote: String,
+        /// Del otro PC a este.
+        #[arg(long)]
+        pull: bool,
+        /// Borrar en el destino lo que ya no esté en el origen.
+        #[arg(long)]
+        delete: bool,
+    },
+    /// Sincroniza ahora un par (su número) o todos.
+    Run { number: Option<usize> },
+    /// Quita un par (no borra archivos).
+    Remove { number: usize },
 }
 
 #[derive(Subcommand, Debug)]
@@ -407,8 +496,101 @@ async fn proxy() -> anyhow::Result<DaemonProxy<'static>> {
 }
 
 pub async fn run(command: LinkCommand) -> anyhow::Result<()> {
+    // Lo que no necesita D-Bus (o no siempre).
+    let command = match command {
+        LinkCommand::Rsh { host, command } => return rsh(&host, command).await,
+        LinkCommand::Screen {
+            device,
+            output,
+            view_only,
+            list,
+            switch,
+            profile,
+        } => {
+            if let Some(output) = switch {
+                super::tunnel::fetch(&device, "screen-switch", vec![output]).await?;
+                return Ok(());
+            }
+            return screen(&device, output, view_only, list, profile).await;
+        }
+        LinkCommand::Share { action } => return share(action),
+        LinkCommand::Sync { action: None } => return sync_list(),
+        LinkCommand::Sync {
+            action: Some(SyncAction::Run { number }),
+        } => return sync_run(number),
+        LinkCommand::Sync {
+            action: Some(SyncAction::Remove { number }),
+        } => {
+            let job = super::syncs::remove(number)?;
+            println!(
+                "Quitado: {} ↔ {}:{}",
+                job.local.display(),
+                job.peer_name,
+                job.remote
+            );
+            return Ok(());
+        }
+        other => other,
+    };
     let daemon = proxy().await?;
     match command {
+        LinkCommand::Rsh { .. } | LinkCommand::Share { .. } | LinkCommand::Screen { .. } => {
+            unreachable!("atendido arriba")
+        }
+        LinkCommand::Sync { action } => {
+            let Some(SyncAction::Add {
+                device,
+                local,
+                remote,
+                pull,
+                delete,
+            }) = action
+            else {
+                unreachable!("atendido arriba")
+            };
+            // El id y el nombre del PC, del daemon.
+            let peers = daemon.peers().await?;
+            let lower = device.to_lowercase();
+            let peer = peers
+                .iter()
+                .find(|p| {
+                    p.0 == device || p.0.starts_with(&device) || p.1.to_lowercase().contains(&lower)
+                })
+                .ok_or_else(|| {
+                    anyhow::anyhow!("ningún dispositivo emparejado coincide con {device:?}")
+                })?;
+            if peer.2 != "desktop" {
+                anyhow::bail!("«{}» no es un PC", peer.1);
+            }
+            let local = std::path::absolute(&local)?;
+            if !local.is_dir() {
+                anyhow::bail!("{} no es una carpeta", local.display());
+            }
+            let n = super::syncs::add(super::syncs::SyncJob {
+                peer: peer.0.clone(),
+                peer_name: peer.1.clone(),
+                local,
+                remote,
+                pull,
+                delete,
+            })?;
+            println!("Añadida como número {n}. Para copiar ahora: kushare sync run {n}");
+        }
+        LinkCommand::Mount { device, dir } => {
+            let dir = match dir {
+                Some(d) => std::path::absolute(d)?.to_string_lossy().into_owned(),
+                None => String::new(),
+            };
+            let path = daemon.mount(&device, &dir).await?;
+            println!("Montado en {path}");
+        }
+        LinkCommand::Umount { device } => {
+            if daemon.unmount(&device).await? {
+                println!("Desmontado.");
+            } else {
+                println!("No estaba montado.");
+            }
+        }
         LinkCommand::Devices => {
             println!(
                 "Este equipo: {} ({})",
@@ -476,6 +658,18 @@ pub async fn run(command: LinkCommand) -> anyhow::Result<()> {
         LinkCommand::Unpair { device } => {
             daemon.unpair(&device).await?;
             println!("Desemparejado.");
+        }
+        LinkCommand::SendTo { device, files } => {
+            // El daemon puede tener otro directorio de trabajo: rutas absolutas.
+            let paths = files
+                .iter()
+                .map(|f| std::path::absolute(f).map(|p| p.to_string_lossy().into_owned()))
+                .collect::<Result<Vec<_>, _>>()?;
+            daemon.send_files(&device, paths).await?;
+            println!(
+                "Enviando {} archivo(s); se avisará al terminar.",
+                files.len()
+            );
         }
         LinkCommand::Notif { state, device, way } => {
             for dir in way.directions() {
@@ -1404,4 +1598,288 @@ fn human_bytes(n: u64) -> String {
         n if n >= 1 << 10 => format!("{:.0} KiB", n as f64 / 1024.0),
         n => format!("{n} B"),
     }
+}
+
+/// `kushare share`: lista, añade o quita carpetas compartidas.
+fn share(action: Option<ShareAction>) -> anyhow::Result<()> {
+    match action {
+        None => {
+            let shares = super::shares::list();
+            if shares.is_empty() {
+                println!("No compartes ninguna carpeta con otros PCs.");
+                println!("Para compartir una: kushare share add <carpeta> [--rw]");
+            }
+            for s in shares {
+                let mode = if s.writable {
+                    "lectura y escritura"
+                } else {
+                    "solo lectura"
+                };
+                println!("  {}  →  {}  ({mode})", s.name, s.path.display());
+            }
+        }
+        Some(ShareAction::Add { path, name, rw }) => {
+            let name = super::shares::add(&path, name.as_deref(), rw)?;
+            println!(
+                "Compartida como «{name}» ({}). Los PCs emparejados la ven al montar o sincronizar.",
+                if rw {
+                    "lectura y escritura"
+                } else {
+                    "solo lectura"
+                }
+            );
+        }
+        Some(ShareAction::Remove { name }) => {
+            super::shares::remove(&name)?;
+            println!("Ya no se comparte «{name}».");
+        }
+    }
+    Ok(())
+}
+
+fn sync_list() -> anyhow::Result<()> {
+    let jobs = super::syncs::list();
+    if jobs.is_empty() {
+        println!("No hay carpetas sincronizadas.");
+        println!(
+            "Para añadir una: kushare sync add <PC> <carpeta local> <carpeta compartida del PC> [--pull] [--delete]"
+        );
+    }
+    for (i, j) in jobs.iter().enumerate() {
+        let arrow = if j.pull { "←" } else { "→" };
+        let delete = if j.delete {
+            " (borra en el destino)"
+        } else {
+            ""
+        };
+        println!(
+            "  {}. {} {arrow} {}:{}{delete}",
+            i + 1,
+            j.local.display(),
+            j.peer_name,
+            j.remote
+        );
+    }
+    Ok(())
+}
+
+/// Ejecuta rsync para un par o todos, con su progreso en esta terminal.
+fn sync_run(number: Option<usize>) -> anyhow::Result<()> {
+    let jobs = super::syncs::list();
+    let selected: Vec<(usize, &super::syncs::SyncJob)> = match number {
+        Some(n) => vec![(
+            n,
+            jobs.get(n.wrapping_sub(1))
+                .ok_or_else(|| anyhow::anyhow!("no hay sincronización número {n}"))?,
+        )],
+        None => jobs.iter().enumerate().map(|(i, j)| (i + 1, j)).collect(),
+    };
+    if selected.is_empty() {
+        anyhow::bail!("no hay carpetas sincronizadas (`kushare sync add …`)");
+    }
+    let exe = std::env::current_exe()?;
+    let mut failed = 0;
+    for (n, job) in selected {
+        let arrow = if job.pull { "←" } else { "→" };
+        println!(
+            "{n}. {} {arrow} {}:{}",
+            job.local.display(),
+            job.peer_name,
+            job.remote
+        );
+        let status = super::syncs::rsync_command(job, &exe).status()?;
+        if !status.success() {
+            failed += 1;
+            eprintln!("   falló ({status})");
+        }
+    }
+    if failed > 0 {
+        anyhow::bail!("{failed} sincronización(es) fallaron");
+    }
+    Ok(())
+}
+
+/// `rsync -e "kushare rsh"`: rsync llama `kushare rsh <PC> rsync --server …`.
+/// Se pide al daemon un canal `rsync` hacia ese PC por su socket local y
+/// se conecta con la entrada/salida de este proceso.
+async fn rsh(host: &str, command: Vec<String>) -> anyhow::Result<()> {
+    use tokio::io::AsyncWriteExt;
+    if command.first().map(String::as_str) != Some("rsync") {
+        anyhow::bail!("kushare rsh solo lleva rsync (`rsync -e \"kushare rsh\" …`)");
+    }
+    // rsync da a su «shell remota» la salida en modo no bloqueante: si este
+    // lado escribe más rápido de lo que rsync lee, write() falla con EAGAIN
+    // y la copia se corta a medias. Como ssh, se vuelve a modo bloqueante.
+    for fd in [0, 1] {
+        // SAFETY: fcntl sobre los descriptores estándar de este proceso.
+        unsafe {
+            let flags = libc::fcntl(fd, libc::F_GETFL);
+            if flags >= 0 && flags & libc::O_NONBLOCK != 0 {
+                libc::fcntl(fd, libc::F_SETFL, flags & !libc::O_NONBLOCK);
+            }
+        }
+    }
+    let (mut read, mut write) = super::tunnel::connect(host, "rsync", command).await?;
+    let up = tokio::spawn(async move {
+        let mut stdin = tokio::io::stdin();
+        let _ = tokio::io::copy(&mut stdin, &mut write).await;
+        let _ = write.shutdown().await;
+    });
+    // Tramas del daemon: datos y, al final, el código de salida y los
+    // errores del rsync del otro PC.
+    let mut stdout = tokio::io::stdout();
+    let (code, message) = super::tunnel::copy_frames(&mut read, &mut stdout).await;
+    if !message.is_empty() {
+        eprintln!("{message}");
+    }
+    up.abort();
+    // La lectura de stdin de tokio vive en un hilo bloqueado que no se puede
+    // cancelar: sin salir aquí, el proceso (y el rsync que lo espera) no
+    // terminaría nunca.
+    std::process::exit(code)
+}
+
+/// Pantallas de otro PC.
+pub async fn screen_outputs(device: &str) -> anyhow::Result<Vec<super::screen::Output>> {
+    let json = super::tunnel::fetch(device, "screen-outputs", Vec::new()).await?;
+    Ok(serde_json::from_slice(&json)?)
+}
+
+/// `kushare screen`: un visor VNC por pantalla pedida, cada uno contra un
+/// puerto local que lleva sus conexiones al otro PC por el enlace.
+async fn screen(
+    device: &str,
+    output: Option<String>,
+    view_only: bool,
+    list: bool,
+    profile: Option<super::screen::Profile>,
+) -> anyhow::Result<()> {
+    if list {
+        let outputs = screen_outputs(device).await?;
+        if outputs.is_empty() {
+            println!("{}", kushare_i18n::t("cli.screen_no_outputs"));
+        }
+        for o in outputs {
+            println!("  {}  {}×{}  {}", o.name, o.width, o.height, o.description);
+        }
+        return Ok(());
+    }
+    let targets = match output.as_deref() {
+        Some("all") => screen_outputs(device)
+            .await?
+            .into_iter()
+            .map(|o| o.name)
+            .collect(),
+        Some(name) => vec![name.to_string()],
+        None => vec![String::new()],
+    };
+    // El perfil se recuerda por PC (por su id, que no cambia con el nombre).
+    let key = match proxy().await {
+        Ok(d) => d
+            .resolve_pc(device)
+            .await
+            .unwrap_or_else(|_| device.to_string()),
+        Err(_) => device.to_string(),
+    };
+    let profile = match profile {
+        Some(p) => {
+            if let Err(err) = super::screen::save_profile(&key, p) {
+                tracing::debug!(?err, "no se pudo guardar el perfil");
+            }
+            p
+        }
+        None => super::screen::saved_profile(&key),
+    };
+    println!(
+        "{}",
+        kushare_i18n::tf(
+            "cli.screen_waiting",
+            &[("device", &device), ("profile", &profile.name())]
+        )
+    );
+    let sessions: Vec<_> = targets
+        .into_iter()
+        .map(|out| {
+            let device = device.to_string();
+            tokio::spawn(async move { screen_session(device, out, view_only, profile).await })
+        })
+        .collect();
+    let mut failed = None;
+    for s in sessions {
+        if let Ok(Err(err)) = s.await {
+            failed = Some(err);
+        }
+    }
+    match failed {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
+}
+
+async fn screen_session(
+    device: String,
+    output: String,
+    view_only: bool,
+    profile: super::screen::Profile,
+) -> anyhow::Result<()> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let mut viewer = super::screen::viewer_command(port, profile)?;
+    viewer
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    // Si `kushare screen` muere (la GUI lo cierra para cambiar de perfil),
+    // el visor se cierra con él.
+    // SAFETY: prctl es seguro entre fork y exec.
+    unsafe {
+        use std::os::unix::process::CommandExt;
+        viewer.pre_exec(|| {
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+            Ok(())
+        });
+    }
+    let mut viewer = tokio::process::Command::from(viewer)
+        .kill_on_drop(true)
+        .spawn()?;
+    let (errors_tx, mut errors) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let mut args = vec![output.clone()];
+    if view_only {
+        args.push("view".into());
+    }
+    args.extend(profile.server_args());
+    loop {
+        tokio::select! {
+            _ = viewer.wait() => break,
+            Some(err) = errors.recv() => {
+                // Sin permiso (o sin wayvnc allí): no tiene sentido seguir.
+                let _ = viewer.kill().await;
+                anyhow::bail!("{err}");
+            }
+            conn = listener.accept() => {
+                let Ok((conn, _)) = conn else { continue };
+                let (device, args, errors) = (device.clone(), args.clone(), errors_tx.clone());
+                tokio::spawn(async move {
+                    let (mut read, mut write) = match super::tunnel::connect(&device, "vnc", args).await {
+                        Ok(pair) => pair,
+                        Err(err) => {
+                            let _ = errors.send(format!("{err:#}"));
+                            return;
+                        }
+                    };
+                    let (mut tcp_read, mut tcp_write) = conn.into_split();
+                    let up = tokio::spawn(async move {
+                        let _ = tokio::io::copy(&mut tcp_read, &mut write).await;
+                    });
+                    let (code, message) =
+                        super::tunnel::copy_frames(&mut read, &mut tcp_write).await;
+                    up.abort();
+                    if code != 0 && !message.is_empty() {
+                        let _ = errors.send(message);
+                    }
+                });
+            }
+        }
+    }
+    Ok(())
 }

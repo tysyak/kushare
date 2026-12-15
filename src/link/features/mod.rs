@@ -656,6 +656,14 @@ impl Features {
             // Las atiende `LinkHandle::plugins` (ver mod.rs).
             | F::PluginCards(_)
             | F::PluginAction(_)
+            // Las atiende `LinkHandle::files` (ver mod.rs).
+            | F::FileChunk(_)
+            | F::FileCancel(_)
+            | F::FileDone(_)
+            // Las atiende `LinkHandle::streams` (ver mod.rs).
+            | F::StreamOpen(_)
+            | F::StreamData(_)
+            | F::StreamClose(_)
             | F::LanStatus(_) => return None,
         };
         drop(peers);

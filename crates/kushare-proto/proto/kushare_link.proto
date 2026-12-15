@@ -227,6 +227,12 @@ message Feature {
     UsbTetherState usb_tether_state = 56;
     PluginCards plugin_cards = 57;
     PluginAction plugin_action = 58;
+    FileChunk file_chunk = 59;
+    FileCancel file_cancel = 60;
+    FileDone file_done = 61;
+    StreamOpen stream_open = 62;
+    StreamData stream_data = 63;
+    StreamClose stream_close = 64;
   }
 }
 
@@ -794,4 +800,66 @@ message ContactPhotos {
   uint64 request_id = 1;
   repeated ContactPhoto photos = 2;
   string error = 3;
+}
+
+// Archivo mandado por el enlace (entre PCs): trozos en orden por la misma
+// conexión, ya cifrada y autenticada, así que no se pide confirmación. El
+// receptor escribe a `<nombre>.part`, comprueba `sha256` y lo renombra.
+message FileChunk {
+  // Aleatorio, elegido por el emisor; uno por archivo.
+  uint64 transfer_id = 1;
+  // Nombre (sin carpetas) y tamaño total; van en todos los trozos.
+  string name = 2;
+  uint64 size = 3;
+  uint64 offset = 4;
+  bytes data = 5;
+  bool last = 6;
+  // SHA-256 en hex del archivo entero; solo en el último trozo.
+  string sha256 = 7;
+  // Posición en el lote (1..=count), para el aviso «3 archivos de …».
+  uint32 index = 8;
+  uint32 count = 9;
+}
+
+// El emisor cancela un envío a medias (el receptor borra el `.part`).
+message FileCancel {
+  uint64 transfer_id = 1;
+  string reason = 2;
+}
+
+// Respuesta del receptor al último trozo (o a un error a medias).
+message FileDone {
+  uint64 transfer_id = 1;
+  bool ok = 2;
+  string error = 3;
+  // Nombre final con el que se guardó (puede llevar « (1)»).
+  string saved_as = 4;
+}
+
+// Canal de bytes por el enlace (entre PCs), para explorar/montar (SFTP) y
+// sincronizar (rsync) las carpetas compartidas del otro lado. El que abre
+// elige `stream_id`; el otro ejecuta el servicio encerrado (bubblewrap) con
+// solo esas carpetas a la vista y le conecta la entrada/salida.
+message StreamOpen {
+  uint64 stream_id = 1;
+  // "sftp" o "rsync".
+  string service = 2;
+  // rsync: la orden que pide el cliente (`rsync --server …`).
+  repeated string args = 3;
+}
+
+message StreamData {
+  uint64 stream_id = 1;
+  bytes data = 2;
+}
+
+// Fin del canal en un sentido (el otro también lo da por cerrado).
+message StreamClose {
+  uint64 stream_id = 1;
+  // Vacío si terminó bien; si no, por qué (p. ej. «no compartes carpetas»)
+  // o lo que el servicio escribió en su salida de errores.
+  string error = 2;
+  // Código de salida del servicio (0 = bien), para que `kushare rsh` salga
+  // con el mismo y rsync informe del fallo.
+  int32 exit_code = 3;
 }

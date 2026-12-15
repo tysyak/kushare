@@ -6,6 +6,25 @@ Todos los cambios notables de kushare (cliente de escritorio). Formato basado en
 
 ## [Sin publicar]
 
+### Añadido
+- **Enlace entre PCs** (primera parte): dos PCs con kushare se emparejan igual que con el teléfono (*Dispositivos → Buscar*, o `kushare pair`) y comparten estado, reproductores, salidas de audio y, si se activan, notificaciones. Las funciones de teléfono (SMS, fotos, llamadas, cámara…) contestan al momento «es un PC» en vez de esperar.
+- **Diagnóstico de red entre PCs**: `kushare doctor --pcs` y el botón *Diagnóstico de red* de *Dispositivos* dicen si el otro PC se ve en la red, si está en la misma subred, si su puerto es alcanzable (con la latencia) y qué herramientas faltan para archivos y pantalla remota. `kushare doctor` lo incluye al final.
+- El anuncio mDNS del enlace lleva el tipo de dispositivo (TXT `k`: `desktop`/`android`).
+- **Archivos entre PCs**: `kushare send-to <PC> <archivos…>`, *Enviar archivos* en la tarjeta del PC (*Dispositivos*), `e` en la pestaña *Dispositivos* de la TUI y *Enviar archivo…* de la bandeja. Van por el enlace ya abierto (cifrado y autenticado: no se confirma en el otro PC y basta con que uno de los dos pueda conectar con el otro), en trozos de 256 KiB, y el receptor comprueba el SHA-256 antes de dejarlos en Descargas (« (1)» si el nombre existe). Aviso al terminar en los dos PCs, con *Abrir* y *Mostrar carpeta*. Medido: ~15–18 MiB/s por Wi-Fi entre dos PCs.
+- **Carpetas entre PCs**: `kushare share add <carpeta> [--rw]` elige qué ve el otro PC (solo eso, servido con `sftp-server`/`rsync` dentro de una jaula de bubblewrap; de solo lectura salvo `--rw`). `kushare mount <PC>` monta sus carpetas con sshfs en `~/kushare/<nombre>` (se desmonta al desconectar o cerrar el daemon) y `kushare sync add|run|remove` guarda pares de carpetas que se copian con rsync en un sentido u otro (`--pull`, `--delete`); `kushare rsh` es la «shell remota» de rsync por el enlace, solo para `rsync --server`. En la GUI, página nueva *Carpetas* (sale con un PC emparejado: montar y abrir, compartir, sincronizar con aviso al terminar); en la TUI, pestaña *Carpetas*. Si el rsync del otro PC falla, el error y su código llegan a este lado.
+- **Pantalla de otro PC**: `kushare screen <PC> [--output X|all] [--view-only] [--list]`, la fila *Pantalla* de la tarjeta del PC en *Dispositivos* (principal, todas o una de la lista, y *Solo ver*) y `v`/`V` en la TUI. Abre un visor VNC (TigerVNC, Remmina o KRDC; `KUSHARE_VNC_VIEWER` para otro) que va por el enlace hasta un `wayvnc` que el otro PC arranca solo para esa conexión. Allí se pide permiso con una notificación (*Permitir*, *Permitir siempre*, *Rechazar*) y, mientras dura, un aviso fijo deja *Cortar*. Las pantallas se listan por Wayland, así que vale igual en Hyprland, niri o sway. En la GUI los monitores del otro PC salen dibujados como están colocados y a escala (se detectan solos al conectarse): un clic abre ese monitor y, con la ventana abierta, un clic en otro la **cambia en caliente** sin reconectar (también `kushare screen <PC> --switch <pantalla|next>` y `o` en la TUI); el aviso del otro PC dice qué pantalla se ve.
+- **Perfiles de rendimiento** para la pantalla remota, como en AnyDesk: *Calidad* (imagen sin pérdidas, hasta 60 fps; ~3,7 MiB/s medidos con vídeo en movimiento), *Equilibrado* (el visor se ajusta a la red, 30 fps; ~1 MiB/s) y *Velocidad* (JPEG bajo y más compresión, 20 fps; ~0,3 MiB/s). Botones en la fila *Pantallas* de la GUI (con la ventana abierta, se reabre sola con el perfil nuevo y sin volver a pedir permiso: el otro PC no pregunta otra vez durante 20 s tras una sesión permitida, salvo si se pulsó *Cortar* o se pide controlar tras haber dado solo «ver»), `kushare screen --profile`, `p` en la TUI. Se recuerda por PC. H.264 por GPU (`wayvnc --gpu`) se probó y se descartó: con NVIDIA wayvnc se cae y neatvnc acababa mandando la imagen sin comprimir.
+- Paquetes: rsync, sshfs, bubblewrap, el `sftp-server` de OpenSSH, wayvnc y TigerVNC pasan a ser dependencias (se instalan solos).
+
+### Cambiado
+- Entre dos PCs las notificaciones empiezan apagadas (saldrían repetidas); se encienden en *Dispositivos*.
+- Nuevo `LinkManager::send_feature_paced` para flujos largos: deja pocos mensajes por delante en la cola, así que una notificación no espera a un archivo entero.
+- El daemon sigue funcionando sin bandeja del sistema (antes se cerraba si el escritorio no tenía StatusNotifierWatcher).
+
+### Corregido
+- Aceptar un emparejado por D-Bus/CLI fallaba si el otro dispositivo no había salido en un escaneo propio.
+- El enlace podía guardar como dirección de un PC una IPv6 de enlace local (`fe80::…`) sin interfaz, con la que no se puede conectar: tras reiniciar no volvía a enlazar hasta buscar a mano. Se ignoran.
+
 ## [0.9.1] - 2026-12-11
 
 ### Cambiado

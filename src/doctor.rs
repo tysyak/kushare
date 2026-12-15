@@ -51,16 +51,20 @@ fn run(program: &str, args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).to_string())
 }
 
-fn which(program: &str) -> bool {
+pub fn which(program: &str) -> bool {
     std::env::var_os("PATH")
         .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(program).is_file()))
 }
 
-pub async fn run_doctor() -> anyhow::Result<()> {
+pub async fn run_doctor(pcs_only: bool) -> anyhow::Result<()> {
     let mut r = Report {
         lines: vec!["Diagnóstico de kushare".into()],
         problems: 0,
     };
+    if pcs_only {
+        pcs_section(&mut r).await;
+        return finish(r);
+    }
 
     // --- Daemon y puerto ---------------------------------------------------
     r.section("Daemon y puerto");
@@ -504,6 +508,11 @@ pub async fn run_doctor() -> anyhow::Result<()> {
         }
     }
 
+    pcs_section(&mut r).await;
+    finish(r)
+}
+
+fn finish(mut r: Report) -> anyhow::Result<()> {
     r.lines.push(String::new());
     r.lines.push(if r.problems == 0 {
         "Todo en orden.".to_string()
@@ -515,4 +524,229 @@ pub async fn run_doctor() -> anyhow::Result<()> {
     });
     println!("{}", r.lines.join("\n"));
     Ok(())
+}
+
+/// Redes IPv4 locales (dirección, máscara) sin loopback.
+fn local_networks() -> Vec<(std::net::Ipv4Addr, std::net::Ipv4Addr)> {
+    if_addrs::get_if_addrs()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|i| match i.addr {
+            if_addrs::IfAddr::V4(v4) if !v4.ip.is_loopback() => Some((v4.ip, v4.netmask)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// ¿`ip` está en la misma subred que alguna interfaz de este PC?
+fn same_subnet(ip: std::net::Ipv4Addr, nets: &[(std::net::Ipv4Addr, std::net::Ipv4Addr)]) -> bool {
+    nets.iter().any(|(local, mask)| {
+        let m = u32::from(*mask);
+        u32::from(*local) & m == u32::from(ip) & m
+    })
+}
+
+/// Tiempo de conexión TCP (el mejor de 3 intentos), o `None` si no conecta.
+async fn tcp_latency(addr: std::net::SocketAddr) -> Option<std::time::Duration> {
+    let mut best: Option<std::time::Duration> = None;
+    for _ in 0..3 {
+        let start = std::time::Instant::now();
+        let ok = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            tokio::net::TcpStream::connect(addr),
+        )
+        .await
+        .is_ok_and(|r| r.is_ok());
+        if !ok {
+            continue;
+        }
+        let took = start.elapsed();
+        best = Some(best.map_or(took, |b| b.min(took)));
+    }
+    best
+}
+
+/// Enlace entre PCs: qué otros PCs con kushare se ven en la red, si su
+/// puerto es alcanzable desde aquí, la latencia y las herramientas que
+/// necesitan archivos, carpetas sincronizadas y pantalla remota.
+async fn pcs_section(r: &mut Report) {
+    r.section("Otros PCs (enlace entre PCs)");
+    let daemon = match kushare_dbus::connect().await {
+        Ok(d) => d,
+        Err(_) => {
+            r.line(Level::Info, "sin daemon: no se puede buscar otros PCs");
+            return;
+        }
+    };
+    // Un escaneo corto para tener direcciones frescas.
+    let _ = daemon.scan(4).await;
+    tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+    let nets = local_networks();
+    let own = daemon.device_id().await.unwrap_or_default();
+    let mut found = 0;
+    for (id, name, kind, addr, paired, connected) in
+        daemon.link_addresses().await.unwrap_or_default()
+    {
+        // Teléfonos fuera; los no emparejados no dicen su tipo y se incluyen.
+        if id == own || kind == "android" {
+            continue;
+        }
+        found += 1;
+        let state = match (paired, connected) {
+            (true, true) => "emparejado y conectado",
+            (true, false) => "emparejado, sin conexión ahora",
+            _ => "visto en la red, sin emparejar",
+        };
+        let unknown = if kind.is_empty() {
+            " · tipo desconocido (kushare antiguo)"
+        } else {
+            ""
+        };
+        r.line(
+            Level::Info,
+            format!("{name} ({}): {state}{unknown}", &id[..id.len().min(8)]),
+        );
+        let Ok(sock) = addr.parse::<std::net::SocketAddr>() else {
+            r.line(
+                Level::Warn,
+                format!("  {name}: sin dirección conocida (no se ve por mDNS)"),
+            );
+            r.fix("pulsa Buscar o `kushare scan` con los dos PCs en la misma red");
+            continue;
+        };
+        if sock.ip().is_loopback() {
+            r.line(
+                Level::Info,
+                "  en este mismo PC (otra instancia de pruebas)",
+            );
+        } else if let std::net::IpAddr::V4(v4) = sock.ip() {
+            if same_subnet(v4, &nets) {
+                r.line(Level::Ok, format!("  misma red ({})", sock.ip()));
+            } else {
+                r.line(
+                    Level::Warn,
+                    format!(
+                        "  {} no está en tu subred: puede que no se vean (VPN, otra red)",
+                        sock.ip()
+                    ),
+                );
+            }
+        }
+        match tcp_latency(sock).await {
+            Some(t) => {
+                let ms = t.as_secs_f64() * 1000.0;
+                if ms > 30.0 {
+                    r.line(
+                        Level::Warn,
+                        format!("  puerto {} alcanzable, pero lento: {ms:.0} ms (Wi-Fi con ahorro de energía o saturada)", sock.port()),
+                    );
+                } else {
+                    r.line(
+                        Level::Ok,
+                        format!("  puerto {} alcanzable ({ms:.1} ms)", sock.port()),
+                    );
+                }
+            }
+            None => {
+                r.line(Level::Bad, format!("  no se puede abrir {sock} desde aquí"));
+                r.fix(format!(
+                    "en {name}: `sudo firewall-cmd --permanent --add-port={}/tcp && sudo firewall-cmd --reload`; si ni `ping {}` responde, la red aísla a los clientes",
+                    sock.port(),
+                    sock.ip()
+                ));
+            }
+        }
+    }
+    if found == 0 {
+        r.line(
+            Level::Info,
+            "no se ve ningún otro PC con kushare (¿misma red? ¿daemon corriendo allí?)",
+        );
+    } else {
+        r.line(
+            Level::Info,
+            "la otra dirección (de ese PC hacia este) se comprueba con `kushare doctor` allí",
+        );
+    }
+    // Herramientas para archivos, carpetas sincronizadas y pantalla remota.
+    let tools: [(&str, &[&str], &str); 4] = [
+        ("rsync", &["rsync"], "carpetas sincronizadas"),
+        (
+            "sshfs",
+            &["sshfs"],
+            "montar el otro PC en el gestor de archivos",
+        ),
+        (
+            "wayvnc",
+            &["wayvnc"],
+            "que otro PC vea/controle esta pantalla",
+        ),
+        (
+            "visor VNC",
+            &["vncviewer", "remmina", "krdc"],
+            "ver/controlar la pantalla de otro PC",
+        ),
+    ];
+    for (label, programs, purpose) in tools {
+        if programs.iter().any(|p| which(p)) {
+            r.line(Level::Ok, format!("{label} instalado ({purpose})"));
+        } else {
+            r.line(Level::Info, format!("sin {label} (opcional: {purpose})"));
+        }
+    }
+    // Carpetas compartidas: se sirven con sftp-server/rsync dentro de
+    // bubblewrap; comprobar que la jaula se puede crear de verdad.
+    let shares = crate::link::shares::list();
+    let jail_ok = run(
+        "bwrap",
+        &[
+            "--ro-bind",
+            "/usr",
+            "/usr",
+            "--symlink",
+            "usr/bin",
+            "/bin",
+            "--symlink",
+            "usr/lib",
+            "/lib",
+            "--symlink",
+            "usr/lib",
+            "/lib64",
+            "--unshare-all",
+            "/usr/bin/true",
+        ],
+    )
+    .is_some();
+    let sftp = crate::link::shares::sftp_server().is_ok();
+    match (jail_ok, sftp) {
+        (true, true) => r.line(
+            Level::Ok,
+            format!(
+                "se pueden compartir carpetas (bubblewrap y sftp-server); compartidas: {}",
+                if shares.is_empty() {
+                    "ninguna (`kushare share add <carpeta>`)".to_string()
+                } else {
+                    shares
+                        .iter()
+                        .map(|s| s.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                }
+            ),
+        ),
+        (false, _) => {
+            r.line(
+                Level::Warn,
+                "bubblewrap no puede crear la jaula: otros PCs no podrán ver tus carpetas compartidas",
+            );
+            r.fix("instala bubblewrap; en Ubuntu 24.04+ permite los espacios de nombres de usuario a bwrap (perfil de AppArmor)");
+        }
+        (true, false) => {
+            r.line(
+                Level::Warn,
+                "falta sftp-server: otros PCs no podrán montar ni explorar tus carpetas",
+            );
+            r.fix("instala OpenSSH (Arch: openssh · Debian/Ubuntu: openssh-sftp-server · Fedora: openssh-server)");
+        }
+    }
 }

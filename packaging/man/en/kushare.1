@@ -106,12 +106,112 @@ accepts it here without asking.
 .BI "unpair " DEVICE
 Forget a paired device, on both sides.
 .TP
+.BI "send\-to " "DEVICE FILE" \fR...\fP
+Send files to another paired PC over the link (encrypted and authenticated;
+not confirmed on the other side). They land in its Downloads folder (with
+« (1)» if the name exists) after a SHA-256 check; both PCs notify when done.
+It uses the link that is already open, so only one of the two PCs needs to be
+able to reach the other. For phones use Quick Share or
+.BR send\-bt .
+.TP
+.BR share " [" add " \fIFOLDER\fP [" \-\-name " \fINAME\fP] [" \-\-rw "] | " remove " \fINAME\fP]"
+Folders this PC shares with its other paired PCs (without arguments, lists
+them). They are read-only by default;
+.B \-\-rw
+allows writing. Other PCs only see these folders, as
+.IR /kushare/<name> ,
+served by
+.BR sftp\-server " and " rsync
+inside a
+.BR bwrap (1)
+jail; nothing else on the disk.
+.TP
+.BI "mount " "DEVICE" " \fR[\fPFOLDER\fR]\fP"
+Mounts another PC's shared folders with
+.BR sshfs (1)
+over the link (by default at
+.IR ~/kushare/<name> ,
+which must be empty). It is unmounted when the PC disconnects or the daemon
+exits.
+.TP
+.BI "umount " DEVICE
+Unmounts what
+.B mount
+mounted.
+.TP
+.BR sync " [" add " \fIDEVICE LOCAL REMOTE\fP [" \-\-pull "] [" \-\-delete "] | " run " [\fIN\fP] | " remove " \fIN\fP]"
+Folders synced with
+.BR rsync (1)
+(without arguments, lists them numbered).
+.I REMOTE
+is a path inside the other PC's shared folders (e.g.
+.IR Photos/2026 ).
+By default the local folder is sent;
+.B \-\-pull
+fetches it from the other PC and
+.B \-\-delete
+deletes at the destination whatever is not in the source.
+.B run
+without a number syncs them all; it exits with an error if any fails.
+.TP
+.BI "rsh " "DEVICE" " rsync" " ..."
+"Remote shell" for
+.BR "rsync \-e \(dqkushare rsh\(dq" :
+opens a channel over the link to the other PC, which only runs
+.B rsync \-\-server
+inside its jail. Used by
+.BR "kushare sync" ;
+it also works by hand, e.g.
+.BR "rsync \-a \-e \(dqkushare rsh\(dq REIMU9:Photos/ ./photos/" .
+.TP
+.BI "screen " "DEVICE" " \fR[\fP\-\-output \fIOUTPUT\fP|all\fR] [\fP\-\-view\-only\fR] [\fP\-\-list\fR] [\fP\-\-switch \fIX\fP\fR] [\fP\-\-profile \fIP\fP\fR]\fP"
+View and control another paired PC's screen: opens a VNC viewer
+.RB ( vncviewer ,
+.BR remmina " or " krdc ;
+or the one in
+.BR KUSHARE_VNC_VIEWER ,
+with
+.I {port}
+where the port goes) against a local port that carries the connection over the
+link. The other PC asks for permission with a notification (Allow, Always
+allow, Deny) and, while it lasts, shows a notice with "Disconnect". It runs one
+.BR wayvnc (1)
+per connection, only while it lasts.
+.B \-\-list
+shows its screens;
+.B \-\-output all
+opens one window per screen;
+.B \-\-view\-only
+sends no keyboard or mouse;
+.BI \-\-switch " OUTPUT"
+(or
+.BR next )
+moves the already open window to another screen, without reconnecting.
+.BI \-\-profile " calidad" \fR|\fP equilibrado \fR|\fP velocidad
+trades image quality for smoothness and is remembered for that PC (default
+equilibrado; English aliases quality, balanced, speed):
+.B calidad
+sends a lossless image at up to 60 fps (~4 MiB/s with motion),
+.B equilibrado
+lets the viewer adapt to the network at 30 fps (~1 MiB/s), and
+.B velocidad
+compresses more (low-quality JPEG) at 20 fps (~0.3 MiB/s). Image quality can only
+be tuned with TigerVNC; with other viewers the profile only changes the fps. Permanent permissions live in
+.IR ~/.config/kushare/screen.toml .
+.TP
 .B quit
 Stop the running daemon.
 .TP
 .B doctor
 Diagnose common problems (port, firewall, mDNS, Bluetooth, notifications,
-audio) and explain how to fix them.
+audio, other PCs) and explain how to fix them.
+.TP
+.B doctor \-\-pcs
+Only the part about other PCs running kushare: whether they are visible on
+the network, on the same subnet, whether their link port can be reached from
+here (with the latency) and whether the tools for files, synced folders and
+remote screen are installed (rsync, sshfs, wayvnc, a VNC viewer). Run the same
+command on the other PC to check the opposite direction.
 .SS Notifications
 .TP
 .BI "notif on" \fR|\fPoff " DEVICE" \fR\ [\fPin\fR|\fPout\fR|\fPboth\fR]\fP

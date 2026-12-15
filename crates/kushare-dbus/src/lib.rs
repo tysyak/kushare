@@ -10,6 +10,17 @@ pub const OBJECT_PATH: &str = "/org/kushare/Daemon";
 /// Un dispositivo emparejado:
 /// (id, nombre, tipo, conectado, transporte, saliente, entrante, dirección Bluetooth).
 /// `transporte` y `dirección Bluetooth` van vacíos si no aplican.
+/// Dirección de enlace conocida (`link_addresses`): (id, nombre, tipo,
+/// `ip:puerto`, emparejado, conectado).
+pub type LinkAddressRow = (String, String, String, String, bool, bool);
+
+/// Par de carpetas sincronizadas (`syncs`): (id del PC, nombre, local,
+/// remota, desde el otro PC, borra en destino).
+pub type SyncRow = (String, String, String, String, bool, bool);
+
+/// Pantalla de otro PC: (nombre, descripción, ancho, alto, x, y).
+pub type ScreenRow = (String, String, i32, i32, i32, i32);
+
 pub type PeerRow = (String, String, String, bool, String, bool, bool, String);
 
 /// (apps locales, apps del peer, bloqueadas al salir, bloqueadas al entrar);
@@ -167,6 +178,54 @@ pub trait Daemon {
     fn peers(&self) -> zbus::Result<Vec<PeerRow>>;
     /// Dispositivos del último escaneo aún no emparejados: (id, nombre, dirección).
     fn discovered(&self) -> zbus::Result<Vec<(String, String, String)>>;
+
+    /// (id, nombre, tipo, `ip:puerto`, emparejado, conectado).
+    fn link_addresses(&self) -> zbus::Result<Vec<LinkAddressRow>>;
+
+    /// Manda archivos a otro PC emparejado por el enlace.
+    fn send_files(&self, peer: &str, paths: Vec<String>) -> zbus::Result<()>;
+
+    /// Monta las carpetas compartidas de otro PC; `dir` vacío = la de siempre.
+    fn mount(&self, peer: &str, dir: &str) -> zbus::Result<String>;
+
+    fn unmount(&self, peer: &str) -> zbus::Result<bool>;
+
+    /// (id del PC, carpeta).
+    fn mounts(&self) -> zbus::Result<Vec<(String, String)>>;
+
+    /// Pantallas de otro PC: (nombre, descripción, ancho, alto, x, y).
+    fn screen_outputs(&self, peer: &str) -> zbus::Result<Vec<ScreenRow>>;
+
+    /// Id de un PC emparejado a partir de su id, nombre o parte del nombre.
+    fn resolve_pc(&self, reference: &str) -> zbus::Result<String>;
+
+    /// Cambia la pantalla de las sesiones abiertas con `peer` (`next` = la siguiente).
+    fn screen_switch(&self, peer: &str, output: &str) -> zbus::Result<()>;
+
+    /// (nombre, ruta, escritura).
+    fn shares(&self) -> zbus::Result<Vec<(String, String, bool)>>;
+
+    fn share_add(&self, path: &str, name: &str, writable: bool) -> zbus::Result<String>;
+
+    fn share_remove(&self, name: &str) -> zbus::Result<()>;
+
+    fn remote_shares(&self, peer: &str) -> zbus::Result<Vec<String>>;
+
+    /// (id del PC, nombre, local, remota, desde el otro PC, borra en destino).
+    fn syncs(&self) -> zbus::Result<Vec<SyncRow>>;
+
+    fn sync_add(
+        &self,
+        peer: &str,
+        local: &str,
+        remote: &str,
+        pull: bool,
+        delete: bool,
+    ) -> zbus::Result<u32>;
+
+    fn sync_remove(&self, number: u32) -> zbus::Result<()>;
+
+    fn sync_run(&self, number: u32) -> zbus::Result<()>;
     fn scan(&self, seconds: u32) -> zbus::Result<()>;
     fn send_file_bt(&self, path: &str, address: &str) -> zbus::Result<()>;
     fn quit(&self) -> zbus::Result<()>;

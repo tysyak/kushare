@@ -6,8 +6,11 @@
 //! del teléfono a la izquierda: estado, lo que suena y sus notificaciones.
 
 mod app;
+mod folders;
 #[path = "../../link/qr_text.rs"]
 mod qr_text;
+#[path = "../../link/screen_profiles.rs"]
+mod screen_profiles;
 mod ui;
 
 use app::{App, Ev};

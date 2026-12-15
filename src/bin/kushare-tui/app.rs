@@ -28,6 +28,8 @@ pub enum Tab {
     Qr,
     /// Solo sale si hay plugins instalados.
     Plugins,
+    /// Solo sale con algún PC emparejado.
+    Folders,
 }
 
 impl Tab {
@@ -57,6 +59,7 @@ impl Tab {
             Tab::Camera => t("gui.nav.camera"),
             Tab::Qr => t("gui.camera.qr_title"),
             Tab::Plugins => t("gui.nav.plugins"),
+            Tab::Folders => t("gui.nav.folders"),
         }
     }
 
@@ -73,6 +76,7 @@ impl Tab {
             "camera" => Tab::Camera,
             "qr" => Tab::Qr,
             "plugins" => Tab::Plugins,
+            "folders" => Tab::Folders,
             _ => return None,
         })
     }
@@ -101,6 +105,12 @@ pub enum InputKind {
     Reply(String, String),
     /// Ruta del archivo a mandar.
     SendPath,
+    /// Ruta del archivo a mandar a otro PC por el enlace: (id, nombre).
+    SendPathPc(String, String),
+    /// Carpeta a compartir (con escritura o no).
+    SharePath(bool),
+    /// Nueva sincronización con el PC (id, nombre).
+    NewSync(String, String),
     /// Nombre de la red de «Compartir internet».
     HotspotSsid,
     /// Clave de esa red.
@@ -133,6 +143,9 @@ pub enum Ev {
     Qr(Vec<QrRow>),
     PluginsChanged,
     Plugins(Vec<kushare_plugin::PluginInfo>),
+    Folders(crate::folders::Folders),
+    /// Resultado de una orden de la pestaña *Carpetas* (se vuelve a leer).
+    FoldersDone(Result<String, String>),
     Snapshot {
         name: String,
         peers: Vec<PeerRow>,
@@ -174,6 +187,7 @@ pub struct App {
     pub call_since: Option<Instant>,
     pub qr: Vec<QrRow>,
     pub plugins: Vec<kushare_plugin::PluginInfo>,
+    pub folders: crate::folders::Folders,
     /// «Compartir internet»: estado y QR ya dibujado (líneas Unicode).
     pub hotspot: HotspotRow,
     pub hotspot_qr: Vec<String>,
@@ -223,6 +237,7 @@ impl App {
             call_since: None,
             qr: Vec::new(),
             plugins: Vec::new(),
+            folders: Default::default(),
             hotspot: Default::default(),
             hotspot_qr: Vec::new(),
             usb: Default::default(),
@@ -248,14 +263,14 @@ impl App {
         self.selected.get(list).copied().unwrap_or(0)
     }
 
-    fn toast(&mut self, text: impl Into<String>) {
+    pub fn toast(&mut self, text: impl Into<String>) {
         self.toast = Some((text.into(), Instant::now()));
     }
 
     // --- Tareas -------------------------------------------------------------
 
     /// Ejecuta `job` con el daemon en otra tarea; su resultado vuelve como evento.
-    fn spawn<F, Fut>(&self, job: F)
+    pub fn spawn<F, Fut>(&self, job: F)
     where
         F: FnOnce(DaemonProxy<'static>) -> Fut + Send + 'static,
         Fut: std::future::Future<Output = Ev> + Send,
@@ -324,6 +339,9 @@ impl App {
         if self.tab == Tab::Devices {
             self.load_hotspot();
         }
+        if self.tab == Tab::Folders {
+            self.load_folders();
+        }
         let Some(peer) = self.phone().map(|p| p.0.clone()) else {
             return;
         };
@@ -387,6 +405,9 @@ impl App {
         let mut tabs = Tab::ALL.to_vec();
         if self.local_plugins().next().is_some() {
             tabs.push(Tab::Plugins);
+        }
+        if self.pc_peers().next().is_some() {
+            tabs.push(Tab::Folders);
         }
         tabs
     }
@@ -469,6 +490,7 @@ impl App {
                 self.refresh();
                 self.load_hotspot();
                 self.load_plugins();
+                self.load_folders();
             }
             Ev::Disconnected => {
                 self.connected = false;
@@ -478,6 +500,10 @@ impl App {
             }
             Ev::Changed => {
                 self.refresh();
+                if self.tab == Tab::Folders {
+                    // Montajes que empiezan o terminan, PCs que se conectan.
+                    self.load_folders();
+                }
                 // Los datos del internet por USB no llegan con señal.
                 if self.usb.0 {
                     self.load_hotspot();
@@ -606,6 +632,15 @@ impl App {
                 self.refresh();
             }
             Ev::Done(Err(e)) => self.toast(e),
+            Ev::Folders(f) => self.folders = f,
+            Ev::FoldersDone(r) => {
+                match r {
+                    Ok(text) if !text.is_empty() => self.toast(text),
+                    Ok(_) => {}
+                    Err(e) => self.toast(e),
+                }
+                self.load_folders();
+            }
         }
     }
 
@@ -720,6 +755,7 @@ impl App {
             Tab::Camera => ("cameras", self.cameras.len()),
             Tab::Qr => ("qr", self.qr.len()),
             Tab::Plugins => ("plugins", self.plugin_rows().len()),
+            Tab::Folders => ("folders", self.folder_rows().len()),
             _ => return None,
         })
     }
@@ -753,6 +789,7 @@ impl App {
     fn on_tab_key(&mut self, key: KeyEvent) {
         let code = key.code;
         match self.tab {
+            Tab::Folders => self.on_folders_key(code),
             Tab::Plugins if code == KeyCode::Enter => {
                 let Some(row) = self.plugin_rows().get(self.sel("plugins")).cloned() else {
                     return;
@@ -878,6 +915,57 @@ impl App {
                 KeyCode::Char('s') => self.spawn(|d| async move {
                     Ev::Done(d.scan(10).await.map(|_| String::new()).map_err(err_text))
                 }),
+                // Archivo a otro PC (el seleccionado) por el enlace.
+                KeyCode::Char(k @ ('v' | 'V')) => {
+                    match self.peers.get(self.sel("devices")).cloned() {
+                        Some(p) if p.2 == "desktop" => {
+                            self.toast(t("gui.screen.opening"));
+                            let all = k == 'V';
+                            self.spawn(
+                                move |_| async move { Ev::Done(open_screen(&p.0, all).await) },
+                            );
+                        }
+                        _ => self.toast(t("tui.not_a_pc")),
+                    }
+                }
+                // Perfil de pantalla de ese PC (calidad → equilibrado → velocidad).
+                KeyCode::Char('p') => match self.peers.get(self.sel("devices")).cloned() {
+                    Some(p) if p.2 == "desktop" => {
+                        use crate::screen_profiles::{PROFILES, load_profiles, save_profile};
+                        let now = load_profiles()
+                            .get(&p.0)
+                            .cloned()
+                            .unwrap_or_else(|| "equilibrado".into());
+                        let i = PROFILES.iter().position(|x| *x == now).unwrap_or(1);
+                        let next = PROFILES[(i + 1) % PROFILES.len()];
+                        save_profile(&p.0, next);
+                        let label = match next {
+                            "calidad" => t("gui.screen.quality"),
+                            "velocidad" => t("gui.screen.speed"),
+                            _ => t("gui.screen.balanced"),
+                        };
+                        self.toast(tf("tui.screen_profile", &[("profile", &label)]));
+                    }
+                    _ => self.toast(t("tui.not_a_pc")),
+                },
+                // La ventana abierta de ese PC pasa a su siguiente pantalla.
+                KeyCode::Char('o') => match self.peers.get(self.sel("devices")).cloned() {
+                    Some(p) if p.2 == "desktop" => self.spawn(move |d| async move {
+                        Ev::Done(
+                            d.screen_switch(&p.0, "next")
+                                .await
+                                .map(|_| String::new())
+                                .map_err(err_text),
+                        )
+                    }),
+                    _ => self.toast(t("tui.not_a_pc")),
+                },
+                KeyCode::Char('e') => match self.peers.get(self.sel("devices")).cloned() {
+                    Some(p) if p.2 == "desktop" => {
+                        self.start_input(InputKind::SendPathPc(p.0, p.1))
+                    }
+                    _ => self.toast(t("tui.not_a_pc")),
+                },
                 // «Compartir internet».
                 KeyCode::Char('i') => {
                     let on = !(self.hotspot.0 || self.hotspot.1);
@@ -1125,7 +1213,7 @@ impl App {
 
     // --- Línea de entrada ---------------------------------------------------
 
-    fn start_input(&mut self, kind: InputKind) {
+    pub fn start_input(&mut self, kind: InputKind) {
         let text = match &kind {
             InputKind::HotspotSsid => self.hotspot.2.clone(),
             InputKind::HotspotPassword => self.hotspot.3.clone(),
@@ -1198,6 +1286,35 @@ impl App {
                         .await
                 });
             }
+            InputKind::SharePath(rw) => self.submit_share(&text, rw),
+            InputKind::NewSync(peer, _) => self.submit_sync(peer, &text),
+            InputKind::SendPathPc(peer, name) => {
+                let path = PathBuf::from(shellexpand_home(&text));
+                let Ok(path) = std::path::absolute(&path) else {
+                    return;
+                };
+                if !path.is_file() {
+                    self.toast(tf("tui.not_a_file", &[("path", &text)]));
+                    return;
+                }
+                let label = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                self.toast(tf(
+                    "gui.toast.sending",
+                    &[("file", &label), ("name", &name)],
+                ));
+                let paths = vec![path.to_string_lossy().into_owned()];
+                self.spawn(move |d| async move {
+                    Ev::Done(
+                        d.send_files(&peer, paths)
+                            .await
+                            .map(|_| String::new())
+                            .map_err(err_text),
+                    )
+                });
+            }
             InputKind::SendPath => {
                 let path = PathBuf::from(shellexpand_home(&text));
                 if path.is_file() {
@@ -1212,10 +1329,39 @@ impl App {
 }
 
 /// `~/archivo` → `$HOME/archivo`.
-fn shellexpand_home(path: &str) -> String {
+pub fn shellexpand_home(path: &str) -> String {
     match (path.strip_prefix("~/"), std::env::var("HOME")) {
         (Some(rest), Ok(home)) => format!("{home}/{rest}"),
         _ => path.to_string(),
+    }
+}
+
+/// `kushare screen` (visor VNC del otro PC); vuelve al cerrarse el visor.
+async fn open_screen(peer: &str, all: bool) -> Result<String, String> {
+    let exe = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("kushare")))
+        .filter(|p| p.is_file())
+        .unwrap_or_else(|| "kushare".into());
+    let mut cmd = tokio::process::Command::new(exe);
+    cmd.arg("screen").arg(peer);
+    if all {
+        cmd.args(["--output", "all"]);
+    }
+    let out = cmd
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .output()
+        .await
+        .map_err(|e| e.to_string())?;
+    if out.status.success() {
+        Ok(String::new())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr)
+            .trim()
+            .trim_start_matches("Error: ")
+            .to_string())
     }
 }
 

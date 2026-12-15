@@ -238,12 +238,15 @@ pub fn events() -> Subscription<Event> {
     })
 }
 
-/// Ejecuta `kushare doctor` y devuelve su informe.
-pub async fn doctor() -> String {
-    let out = tokio::process::Command::new(kushare_binary())
-        .arg("doctor")
-        .output()
-        .await;
+/// Ejecuta `kushare doctor` (solo la parte de otros PCs con `pcs`) y
+/// devuelve su informe.
+pub async fn doctor(pcs: bool) -> String {
+    let mut cmd = tokio::process::Command::new(kushare_binary());
+    cmd.arg("doctor");
+    if pcs {
+        cmd.arg("--pcs");
+    }
+    let out = cmd.output().await;
     match out {
         Ok(out) => String::from_utf8_lossy(&out.stdout).to_string(),
         Err(err) => format!("no se pudo ejecutar `kushare doctor`: {err}"),

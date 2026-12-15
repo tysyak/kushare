@@ -256,15 +256,198 @@ impl DaemonApi {
             .map_err(failed)
     }
 
+    /// Manda archivos a otro PC emparejado por el enlace (sin confirmar
+    /// allí). Vuelve en cuanto empieza; el resultado se avisa con una
+    /// notificación en los dos PCs.
+    fn send_files(&self, peer: &str, paths: Vec<String>) -> fdo::Result<()> {
+        let id = self.link.resolve_pc(peer).map_err(failed)?;
+        self.link
+            .files
+            .send(
+                &id,
+                paths.into_iter().map(std::path::PathBuf::from).collect(),
+            )
+            .map_err(failed)
+    }
+
+    /// Monta las carpetas compartidas de otro PC (sshfs por el enlace) en
+    /// `dir` (vacío = `~/kushare/<PC>`). Devuelve la carpeta.
+    async fn mount(&self, peer: &str, dir: &str) -> fdo::Result<String> {
+        let id = self.link.resolve_pc(peer).map_err(failed)?;
+        let dir = if dir.is_empty() {
+            let name = self
+                .link
+                .manager
+                .peers()
+                .into_iter()
+                .find(|p| p.device_id == id)
+                .map(|p| p.device_name)
+                .unwrap_or_else(|| id.clone());
+            super::mounts::default_dir(&name)
+        } else {
+            std::path::PathBuf::from(dir)
+        };
+        let dir = self.link.mounts.mount(&id, dir).await.map_err(failed)?;
+        Ok(dir.to_string_lossy().into_owned())
+    }
+
+    /// Desmonta otro PC. `false` si no estaba montado.
+    fn unmount(&self, peer: &str) -> fdo::Result<bool> {
+        let id = self.link.resolve_pc(peer).map_err(failed)?;
+        Ok(self.link.mounts.unmount(&id))
+    }
+
+    /// Montajes activos: (id del PC, carpeta).
+    fn mounts(&self) -> Vec<(String, String)> {
+        self.link
+            .mounts
+            .list()
+            .into_iter()
+            .map(|(p, d)| (p, d.to_string_lossy().into_owned()))
+            .collect()
+    }
+
+    /// Pantallas de otro PC: (nombre, descripción, ancho, alto, x, y).
+    async fn screen_outputs(&self, peer: &str) -> fdo::Result<Vec<kushare_dbus::ScreenRow>> {
+        let id = self.link.resolve_pc(peer).map_err(failed)?;
+        let json = self
+            .link
+            .streams
+            .request(&id, "screen-outputs", Vec::new())
+            .await
+            .map_err(failed)?;
+        let list: Vec<super::screen::Output> =
+            serde_json::from_slice(&json).map_err(|e| fdo::Error::Failed(e.to_string()))?;
+        Ok(list
+            .into_iter()
+            .map(|o| (o.name, o.description, o.width, o.height, o.x, o.y))
+            .collect())
+    }
+
+    /// Id de un PC emparejado a partir de su id, nombre o parte del nombre.
+    fn resolve_pc(&self, reference: &str) -> fdo::Result<String> {
+        self.link.resolve_pc(reference).map_err(failed)
+    }
+
+    /// Cambia en caliente la pantalla de las sesiones abiertas con `peer`
+    /// (`next` = la siguiente).
+    async fn screen_switch(&self, peer: &str, output: &str) -> fdo::Result<()> {
+        let id = self.link.resolve_pc(peer).map_err(failed)?;
+        self.link
+            .streams
+            .request(&id, "screen-switch", vec![output.to_string()])
+            .await
+            .map(|_| ())
+            .map_err(failed)
+    }
+
+    /// Carpetas que este PC comparte con otros PCs: (nombre, ruta, escritura).
+    fn shares(&self) -> Vec<(String, String, bool)> {
+        super::shares::list()
+            .into_iter()
+            .map(|s| (s.name, s.path.to_string_lossy().into_owned(), s.writable))
+            .collect()
+    }
+
+    /// Comparte una carpeta (`name` vacío = el de la carpeta). Devuelve el nombre.
+    fn share_add(&self, path: &str, name: &str, writable: bool) -> fdo::Result<String> {
+        let name = (!name.is_empty()).then_some(name);
+        super::shares::add(std::path::Path::new(path), name, writable).map_err(failed)
+    }
+
+    fn share_remove(&self, name: &str) -> fdo::Result<()> {
+        super::shares::remove(name).map_err(failed)
+    }
+
+    /// Carpetas que comparte otro PC (las de primer nivel).
+    async fn remote_shares(&self, peer: &str) -> fdo::Result<Vec<String>> {
+        let id = self.link.resolve_pc(peer).map_err(failed)?;
+        super::syncs::remote_shares(&id).await.map_err(failed)
+    }
+
+    /// Carpetas sincronizadas: (id del PC, nombre, local, remota, desde el
+    /// otro PC, borra en destino).
+    fn syncs(&self) -> Vec<kushare_dbus::SyncRow> {
+        super::syncs::list()
+            .into_iter()
+            .map(|j| {
+                (
+                    j.peer,
+                    j.peer_name,
+                    j.local.to_string_lossy().into_owned(),
+                    j.remote,
+                    j.pull,
+                    j.delete,
+                )
+            })
+            .collect()
+    }
+
+    /// Nuevo par de carpetas sincronizadas; devuelve su número (desde 1).
+    fn sync_add(
+        &self,
+        peer: &str,
+        local: &str,
+        remote: &str,
+        pull: bool,
+        delete: bool,
+    ) -> fdo::Result<u32> {
+        let id = self.link.resolve_pc(peer).map_err(failed)?;
+        let name = self
+            .link
+            .manager
+            .peers()
+            .into_iter()
+            .find(|p| p.device_id == id)
+            .map(|p| p.device_name)
+            .unwrap_or_default();
+        let local = std::path::PathBuf::from(local);
+        if !local.is_dir() {
+            return Err(fdo::Error::InvalidArgs(format!(
+                "{} no es una carpeta",
+                local.display()
+            )));
+        }
+        super::syncs::add(super::syncs::SyncJob {
+            peer: id,
+            peer_name: name,
+            local,
+            remote: remote.to_string(),
+            pull,
+            delete,
+        })
+        .map(|n| n as u32)
+        .map_err(failed)
+    }
+
+    fn sync_remove(&self, number: u32) -> fdo::Result<()> {
+        super::syncs::remove(number as usize)
+            .map(|_| ())
+            .map_err(failed)
+    }
+
+    /// Sincroniza un par (número desde 1) en segundo plano; el resultado se
+    /// avisa con una notificación.
+    fn sync_run(&self, number: u32) -> fdo::Result<()> {
+        let job = super::syncs::list()
+            .into_iter()
+            .nth((number as usize).wrapping_sub(1))
+            .ok_or_else(|| fdo::Error::InvalidArgs(format!("no hay sincronización {number}")))?;
+        tokio::spawn(super::syncs::run_and_notify(job));
+        Ok(())
+    }
+
     /// Cierra el daemon (como "Salir" en el tray).
     fn quit(&self) {
         tracing::info!("cierre pedido por D-Bus");
         let hotspot = self.link.hotspot.clone();
         let usbnet = self.link.usbnet.clone();
         let plugins = self.link.plugins.clone();
+        let mounts = self.link.mounts.clone();
         tokio::spawn(async move {
             // Dejar que la respuesta D-Bus salga antes de terminar.
             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            mounts.unmount_all();
             usbnet.stop().await;
             plugins.stop_all().await;
             // La red compartida: que el ayudante la desmonte y quitar el
@@ -297,6 +480,12 @@ impl DaemonApi {
             .collect()
     }
 
+    /// Direcciones de enlace conocidas (emparejados y vistos por mDNS):
+    /// (id, nombre, tipo, `ip:puerto`, emparejado, conectado).
+    fn link_addresses(&self) -> Vec<kushare_dbus::LinkAddressRow> {
+        self.link.link_addresses()
+    }
+
     /// Devuelve el device_id, o la dirección Bluetooth si se empareja por
     /// RFCOMM (el device_id se conoce al llegar el PIN).
     fn pair(&self, peer: &str) -> fdo::Result<String> {
@@ -310,7 +499,10 @@ impl DaemonApi {
     }
 
     fn respond_pairing(&self, peer: &str, accept: bool) -> fdo::Result<bool> {
-        let id = self.link.resolve(peer).map_err(failed)?;
+        // Quien pide emparejarse puede no estar en ningún escaneo (otro PC
+        // que nos encontró él): se acepta también su id tal cual llegó en
+        // `pairing_requested`.
+        let id = self.link.resolve(peer).unwrap_or_else(|_| peer.to_string());
         Ok(self.link.manager.respond_pairing(&id, accept))
     }
 
@@ -381,13 +573,13 @@ impl DaemonApi {
     }
 
     async fn cameras(&self, peer: &str) -> fdo::Result<Vec<kushare_dbus::CameraRow>> {
-        let id = self.link.resolve(peer).map_err(failed)?;
+        let id = self.link.resolve_phone(peer).map_err(failed)?;
         let cameras = self.link.features.cameras(&id).await.map_err(failed)?;
         Ok(camera_rows(&cameras))
     }
 
     async fn webcam_start(&self, peer: &str, camera: &str, backend: &str) -> fdo::Result<String> {
-        let id = self.link.resolve(peer).map_err(failed)?;
+        let id = self.link.resolve_phone(peer).map_err(failed)?;
         let backend = super::webcam::Backend::parse(backend)
             .ok_or_else(|| fdo::Error::InvalidArgs("motor: auto, v4l2 o pipewire".into()))?;
         self.link
@@ -398,7 +590,7 @@ impl DaemonApi {
     }
 
     async fn mic_start(&self, peer: &str, make_default: bool) -> fdo::Result<String> {
-        let id = self.link.resolve(peer).map_err(failed)?;
+        let id = self.link.resolve_phone(peer).map_err(failed)?;
         self.link
             .features
             .mic_start(&id, make_default)
@@ -415,7 +607,7 @@ impl DaemonApi {
     }
 
     async fn dtmf(&self, peer: &str, digits: &str) -> fdo::Result<String> {
-        let id = self.link.resolve(peer).map_err(failed)?;
+        let id = self.link.resolve_phone(peer).map_err(failed)?;
         self.link
             .features
             .dtmf(&id, digits)
@@ -562,7 +754,7 @@ impl DaemonApi {
 
     /// Manda la red al teléfono para que ofrezca conectarse.
     fn hotspot_send(&self, peer: &str) -> fdo::Result<()> {
-        let id = self.link.resolve(peer).map_err(failed)?;
+        let id = self.link.resolve_phone(peer).map_err(failed)?;
         let st = self.link.hotspot.status();
         self.link
             .features
@@ -573,7 +765,7 @@ impl DaemonApi {
     // --- Compartir internet por cable USB --------------------------------
 
     fn usbnet_start(&self, peer: &str) -> fdo::Result<()> {
-        let id = self.link.resolve(peer).map_err(failed)?;
+        let id = self.link.resolve_phone(peer).map_err(failed)?;
         let usbnet = self.link.usbnet.clone();
         let features = self.link.features.clone();
         usbnet.mark_starting();
@@ -629,7 +821,7 @@ impl DaemonApi {
     }
 
     fn qr_scan(&self, peer: &str) -> fdo::Result<()> {
-        let id = self.link.resolve(peer).map_err(failed)?;
+        let id = self.link.resolve_phone(peer).map_err(failed)?;
         self.link.features.qr_scan(&id).map_err(failed)
     }
 
@@ -672,12 +864,12 @@ impl DaemonApi {
     }
 
     fn find_phone(&self, peer: &str, ring: bool) -> fdo::Result<()> {
-        let id = self.link.resolve(peer).map_err(failed)?;
+        let id = self.link.resolve_phone(peer).map_err(failed)?;
         self.link.features.find_phone(&id, ring).map_err(failed)
     }
 
     fn set_ringer(&self, peer: &str, mode: &str) -> fdo::Result<()> {
-        let id = self.link.resolve(peer).map_err(failed)?;
+        let id = self.link.resolve_phone(peer).map_err(failed)?;
         let mode = match mode {
             "normal" | "sonido" => pb::Ringer::Normal,
             "vibrate" | "vibrar" | "vibración" => pb::Ringer::Vibrate,
@@ -692,7 +884,7 @@ impl DaemonApi {
     }
 
     fn call_command(&self, peer: &str, action: &str) -> fdo::Result<()> {
-        let id = self.link.resolve(peer).map_err(failed)?;
+        let id = self.link.resolve_phone(peer).map_err(failed)?;
         let action = match action {
             "answer" | "contestar" => pb::CallAction::CallAnswer,
             "reject" | "rechazar" => pb::CallAction::CallReject,
@@ -714,7 +906,7 @@ impl DaemonApi {
         offset: u32,
         limit: u32,
     ) -> fdo::Result<(u32, Vec<PhotoRow>)> {
-        let id = self.link.resolve(peer).map_err(failed)?;
+        let id = self.link.resolve_phone(peer).map_err(failed)?;
         let (total, photos) = self
             .link
             .features
@@ -725,13 +917,13 @@ impl DaemonApi {
     }
 
     fn cached_photos(&self, peer: &str) -> fdo::Result<(u32, Vec<PhotoRow>)> {
-        let id = self.link.resolve(peer).map_err(failed)?;
+        let id = self.link.resolve_phone(peer).map_err(failed)?;
         let (total, photos) = self.link.features.cached_photos(&id);
         Ok((total, photos.into_iter().map(photo_row).collect()))
     }
 
     async fn fetch_photo(&self, peer: &str, id: &str) -> fdo::Result<String> {
-        let peer_id = self.link.resolve(peer).map_err(failed)?;
+        let peer_id = self.link.resolve_phone(peer).map_err(failed)?;
         let path = self
             .link
             .features
@@ -742,7 +934,7 @@ impl DaemonApi {
     }
 
     async fn save_photo(&self, peer: &str, id: &str, dest: &str) -> fdo::Result<String> {
-        let peer_id = self.link.resolve(peer).map_err(failed)?;
+        let peer_id = self.link.resolve_phone(peer).map_err(failed)?;
         let features = &self.link.features;
         let path = if dest.is_empty() {
             features.save_photo_to_downloads(&peer_id, id).await
@@ -761,7 +953,7 @@ impl DaemonApi {
     }
 
     async fn delete_photo(&self, peer: &str, id: &str) -> fdo::Result<String> {
-        let peer_id = self.link.resolve(peer).map_err(failed)?;
+        let peer_id = self.link.resolve_phone(peer).map_err(failed)?;
         self.link
             .features
             .delete_photo(&peer_id, id)
@@ -775,7 +967,7 @@ impl DaemonApi {
         offset: u32,
         limit: u32,
     ) -> fdo::Result<(u32, Vec<SmsThreadRow>)> {
-        let id = self.link.resolve(peer).map_err(failed)?;
+        let id = self.link.resolve_phone(peer).map_err(failed)?;
         let t = self
             .link
             .features
@@ -809,7 +1001,7 @@ impl DaemonApi {
         limit: u32,
         before_ms: i64,
     ) -> fdo::Result<Vec<SmsRow>> {
-        let id = self.link.resolve(peer).map_err(failed)?;
+        let id = self.link.resolve_phone(peer).map_err(failed)?;
         let msgs = self
             .link
             .features
@@ -827,7 +1019,7 @@ impl DaemonApi {
     }
 
     async fn send_sms(&self, peer: &str, address: &str, body: &str) -> fdo::Result<()> {
-        let id = self.link.resolve(peer).map_err(failed)?;
+        let id = self.link.resolve_phone(peer).map_err(failed)?;
         self.link
             .features
             .send_sms(&id, address, body)
@@ -836,7 +1028,7 @@ impl DaemonApi {
     }
 
     async fn call_log(&self, peer: &str, limit: u32) -> fdo::Result<Vec<CallLogRow>> {
-        let id = self.link.resolve(peer).map_err(failed)?;
+        let id = self.link.resolve_phone(peer).map_err(failed)?;
         let entries = self
             .link
             .features
@@ -876,7 +1068,7 @@ impl DaemonApi {
     }
 
     async fn contacts(&self, peer: &str, refresh: bool) -> fdo::Result<Vec<ContactRow>> {
-        let id = self.link.resolve(peer).map_err(failed)?;
+        let id = self.link.resolve_phone(peer).map_err(failed)?;
         let features = &self.link.features;
         let list = features.contacts(&id, refresh).await.map_err(failed)?;
         Ok(list
@@ -892,12 +1084,12 @@ impl DaemonApi {
     }
 
     async fn dial(&self, peer: &str, number: &str) -> fdo::Result<()> {
-        let id = self.link.resolve(peer).map_err(failed)?;
+        let id = self.link.resolve_phone(peer).map_err(failed)?;
         self.link.features.dial(&id, number).await.map_err(failed)
     }
 
     async fn phone_notifications(&self, peer: &str) -> fdo::Result<Vec<PhoneNotificationRow>> {
-        let id = self.link.resolve(peer).map_err(failed)?;
+        let id = self.link.resolve_phone(peer).map_err(failed)?;
         let list = self
             .link
             .features
@@ -950,7 +1142,7 @@ impl DaemonApi {
     }
 
     async fn wallpaper(&self, peer: &str, refresh: bool) -> fdo::Result<(String, Vec<u32>)> {
-        let id = self.link.resolve(peer).map_err(failed)?;
+        let id = self.link.resolve_phone(peer).map_err(failed)?;
         let w = self
             .link
             .features

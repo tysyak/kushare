@@ -62,8 +62,13 @@ enum Command {
         address: String,
     },
     /// Diagnostica problemas típicos (puerto, firewall, mDNS, Bluetooth,
-    /// notificaciones) y dice cómo arreglarlos.
-    Doctor,
+    /// notificaciones, otros PCs) y dice cómo arreglarlos.
+    Doctor {
+        /// Solo la parte de otros PCs: si se ven en la red, si su puerto es
+        /// alcanzable, la latencia y las herramientas para archivos y pantalla.
+        #[arg(long)]
+        pcs: bool,
+    },
     /// Control del enlace persistente del daemon en marcha.
     #[command(flatten)]
     Link(link::cli::LinkCommand),
@@ -151,7 +156,7 @@ fn main() -> anyhow::Result<()> {
             let endpoint_id = random_endpoint_id();
             runtime.block_on(run_send_bt(settings, endpoint_id, file, address))
         }
-        Some(Command::Doctor) => runtime.block_on(doctor::run_doctor()),
+        Some(Command::Doctor { pcs }) => runtime.block_on(doctor::run_doctor(pcs)),
         Some(Command::Link(command)) => runtime.block_on(link::cli::run(command)),
         None => runtime.block_on(run(settings, cli.link_port)),
     }
@@ -367,6 +372,7 @@ async fn run(settings: Settings, link_port: u16) -> anyhow::Result<()> {
         device_name: settings.device_name.clone(),
         port: link_port,
         ignore_senders: notifier.iter().filter_map(|n| n.unique_name()).collect(),
+        download_dir: settings.download_dir.clone(),
     })
     .await?;
     let _dbus = link::dbus::serve(link.clone()).await?;
@@ -387,8 +393,16 @@ async fn run(settings: Settings, link_port: u16) -> anyhow::Result<()> {
     let mut link_changes = link.subscribe_changes();
 
     let (cmd_tx, mut cmd_rx) = mpsc::channel::<TrayCommand>(16);
-    let tray = Tray::new(app_icon()?, cmd_tx)?;
-    refresh_devices_menu(&tray, &link);
+    // Sin bandeja (escritorio sin StatusNotifierWatcher, sesión sin
+    // pantalla): el daemon sigue igual; se maneja con la GUI, la TUI o la CLI.
+    let tray = match Tray::new(app_icon()?, cmd_tx) {
+        Ok(tray) => Some(tray),
+        Err(err) => {
+            tracing::warn!(?err, "sin bandeja del sistema; el daemon sigue sin icono");
+            None
+        }
+    };
+    refresh_devices_menu(tray.as_ref(), &link);
 
     let mut visible = true;
     let my_device_name = settings.device_name.clone();
@@ -407,14 +421,16 @@ async fn run(settings: Settings, link_port: u16) -> anyhow::Result<()> {
                 break;
             }
             Some(event) = events_rx.recv() => {
-                let _ = tray.set_tooltip(&tooltip_for_event(&event));
+                if let Some(tray) = &tray {
+                    let _ = tray.set_tooltip(&tooltip_for_event(&event));
+                }
                 if let Some(notifier) = &notifier
                     && let Err(err) = notifier.notify_transfer_event(&event).await {
                         tracing::warn!(?err, "no se pudo enviar la notificación de escritorio");
                     }
             }
 
-            Ok(()) = link_changes.changed() => refresh_devices_menu(&tray, &link),
+            Ok(()) = link_changes.changed() => refresh_devices_menu(tray.as_ref(), &link),
 
             Some(command) = cmd_rx.recv() => {
                 match command {
@@ -467,6 +483,21 @@ async fn run(settings: Settings, link_port: u16) -> anyhow::Result<()> {
                     }
                     TrayCommand::SendTo(id) => {
                         let peer = link.manager.peers().into_iter().find(|p| p.device_id == id);
+                        // Otro PC: varios archivos por el enlace.
+                        if peer.as_ref().is_some_and(|p| p.device_kind == "desktop") {
+                            let link = link.clone();
+                            tokio::spawn(async move {
+                                let Some(files) = rfd::AsyncFileDialog::new().pick_files().await
+                                else {
+                                    return;
+                                };
+                                let paths = files.iter().map(|f| f.path().to_path_buf()).collect();
+                                if let Err(err) = link.files.send(&id, paths) {
+                                    tracing::warn!(?err, "no se pudieron mandar los archivos");
+                                }
+                            });
+                            continue;
+                        }
                         let Some(address) = peer
                             .as_ref()
                             .and_then(|p| p.bt_address.as_deref())
@@ -542,13 +573,15 @@ async fn run(settings: Settings, link_port: u16) -> anyhow::Result<()> {
         }
     }
 
+    link.mounts.unmount_all();
     link.hotspot.stop().await;
     link.usbnet.stop().await;
     link.plugins.stop_all().await;
     Ok(())
 }
 
-fn refresh_devices_menu(tray: &Tray, link: &link::LinkHandle) {
+fn refresh_devices_menu(tray: Option<&Tray>, link: &link::LinkHandle) {
+    let Some(tray) = tray else { return };
     let paired: Vec<DeviceEntry> = link
         .manager
         .peers()
@@ -597,7 +630,8 @@ fn refresh_devices_menu(tray: &Tray, link: &link::LinkHandle) {
                 connected: p.connected,
                 incoming: p.incoming_enabled,
                 outgoing: p.outgoing_enabled,
-                can_send_file: p.bt_address.is_some() && link.transfer_bt.is_some(),
+                can_send_file: (p.device_kind == "desktop" && p.connected)
+                    || (p.bt_address.is_some() && link.transfer_bt.is_some()),
             }
         })
         .collect();

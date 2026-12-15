@@ -80,8 +80,10 @@ pub fn rgba_from_png_file(path: &Path) -> Option<Rgba> {
     let pixels = match frame.color_type {
         png::ColorType::Rgba => data.to_vec(),
         png::ColorType::GrayscaleAlpha => data
-            .chunks_exact(2)
-            .flat_map(|p| [p[0], p[0], p[0], p[1]])
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .flat_map(|&[g, a]| [g, g, g, a])
             .collect(),
         // `ALPHA` debería haber añadido canal alfa a todo lo demás.
         _ => return None,

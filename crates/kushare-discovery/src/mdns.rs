@@ -79,16 +79,19 @@ impl MdnsAdvertiser {
 
     /// Anuncia el servicio del enlace persistente (`LINK_SERVICE_TYPE`):
     /// la instancia es el `device_id` (hex, siempre válido como etiqueta
-    /// DNS) y los TXT `id`/`n` llevan el id y el nombre legible.
+    /// DNS) y los TXT `id`/`n`/`k` llevan el id, el nombre legible y el tipo
+    /// (`desktop`, `android`).
     pub fn start_advertising_link(
         &mut self,
         device_id: &str,
         device_name: &str,
+        device_kind: &str,
         port: u16,
     ) -> anyhow::Result<()> {
         let properties = [
             ("id", device_id.to_string()),
             ("n", device_name.to_string()),
+            ("k", device_kind.to_string()),
         ];
         self.start_advertising_service(LINK_SERVICE_TYPE, device_id, device_id, port, &properties)
     }
@@ -201,6 +204,8 @@ impl MdnsScanner {
 pub struct LinkPeerSighting {
     pub device_id: String,
     pub device_name: String,
+    /// TXT `k` (`desktop`, `android`); vacío en versiones que no lo anuncian.
+    pub device_kind: String,
     pub addr: std::net::SocketAddr,
 }
 
@@ -224,7 +229,20 @@ pub fn link_peer_from_event(event: &ServiceEvent) -> Option<LinkPeerSighting> {
         .get_property_val_str("n")
         .unwrap_or(&device_id)
         .to_string();
-    let ips: Vec<std::net::IpAddr> = resolved.addresses.iter().map(|a| a.to_ip_addr()).collect();
+    let device_kind = resolved
+        .txt_properties
+        .get_property_val_str("k")
+        .unwrap_or_default()
+        .to_string();
+    // Una IPv6 de enlace local (fe80::/10) no sirve sin el número de
+    // interfaz, que `SocketAddr` aquí no lleva: mdns-sd a veces resuelve
+    // primero solo con ella y pisaría la IPv4 buena guardada del peer.
+    let ips: Vec<std::net::IpAddr> = resolved
+        .addresses
+        .iter()
+        .map(|a| a.to_ip_addr())
+        .filter(|ip| !is_ipv6_link_local(ip))
+        .collect();
     let ip = ips
         .iter()
         .find(|ip| ip.is_ipv4())
@@ -233,8 +251,13 @@ pub fn link_peer_from_event(event: &ServiceEvent) -> Option<LinkPeerSighting> {
     Some(LinkPeerSighting {
         device_id,
         device_name,
+        device_kind,
         addr: std::net::SocketAddr::new(ip, resolved.port),
     })
+}
+
+fn is_ipv6_link_local(ip: &std::net::IpAddr) -> bool {
+    matches!(ip, std::net::IpAddr::V6(v6) if (v6.segments()[0] & 0xffc0) == 0xfe80)
 }
 
 /// Convierte un `ServiceEvent::ServiceResolved` en un [`DiscoveredDevice`],
@@ -257,6 +280,15 @@ pub fn discovered_device_from_event(event: &ServiceEvent) -> Option<DiscoveredDe
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn link_local_ipv6_is_detected() {
+        assert!(is_ipv6_link_local(
+            &"fe80::f0b3:ec7d:ac4:e6af".parse().unwrap()
+        ));
+        assert!(!is_ipv6_link_local(&"2806:2f0::1".parse().unwrap()));
+        assert!(!is_ipv6_link_local(&"192.168.0.15".parse().unwrap()));
+    }
 
     #[test]
     fn dns_label_sanitizes_device_names() {

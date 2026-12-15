@@ -49,8 +49,10 @@ impl Decoder {
     pub fn decode(&mut self, codec: Codec, data: &[u8]) -> Vec<i16> {
         let (pcm, rate) = match codec {
             Codec::Pcm16 { rate } => (
-                data.chunks_exact(2)
-                    .map(|b| i16::from_le_bytes([b[0], b[1]]))
+                data.as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|&b| i16::from_le_bytes(b))
                     .collect::<Vec<_>>(),
                 rate,
             ),

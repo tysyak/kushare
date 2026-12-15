@@ -9,7 +9,9 @@ pub mod cli;
 pub mod clipboard;
 pub mod dbus;
 pub mod features;
+pub mod files;
 pub mod hotspot;
+pub mod mounts;
 // Compartido con el ayudante root (src/bin/kushare-hotspot): parte de lo
 // que hay ahí solo lo usa él.
 #[allow(dead_code)]
@@ -20,7 +22,12 @@ pub mod plugins;
 pub mod proximity;
 pub mod qr;
 pub mod qr_text;
+pub mod screen;
 pub mod settings;
+pub mod shares;
+pub mod streams;
+pub mod syncs;
+pub mod tunnel;
 pub mod usbnet;
 pub mod webcam;
 
@@ -59,6 +66,8 @@ const CALL_ACTION_PREFIX: &str = "kushare-call:";
 const PHOTO_VIEW: &str = "kushare-photo-view";
 const PHOTO_COPY: &str = "kushare-photo-copy";
 const PHOTO_GALLERY: &str = "kushare-photo-gallery";
+const FILE_OPEN: &str = "kushare-file-open";
+const FILE_FOLDER: &str = "kushare-file-folder";
 const LOCK_CANCEL: &str = "kushare-lock-cancel";
 const QR_OPEN: &str = "kushare-qr-open";
 const QR_COPY: &str = "kushare-qr-copy";
@@ -140,6 +149,12 @@ pub struct LinkHandle {
     pub phone_mpris: Arc<phone_mpris::PhoneMpris>,
     /// Plugins (procesos aparte, fuera de la instalación base).
     pub plugins: Arc<plugins::Plugins>,
+    /// Archivos por el enlace (entre PCs).
+    pub files: Arc<files::FileTransfers>,
+    /// Canales de bytes por el enlace (SFTP y rsync entre PCs).
+    pub streams: Arc<streams::Streams>,
+    /// Carpetas de otros PCs montadas con sshfs.
+    pub mounts: Arc<mounts::Mounts>,
     receive_requests: mpsc::UnboundedSender<ReceiveRequest>,
 }
 
@@ -321,6 +336,44 @@ impl LinkHandle {
     }
 
     /// Peers descubiertos por mDNS que aún no están emparejados.
+    /// Dispositivos con dirección de enlace conocida (emparejados o vistos
+    /// por mDNS), para el diagnóstico de red:
+    /// (id, nombre, tipo, `ip:puerto`, emparejado, conectado). El tipo de
+    /// los no emparejados sale del TXT `k` (vacío en versiones antiguas).
+    pub fn link_addresses(&self) -> Vec<kushare_dbus::LinkAddressRow> {
+        let seen = self.discovered.lock().expect("mutex envenenado").clone();
+        let mut out = Vec::new();
+        let peers = self.manager.peers();
+        for p in &peers {
+            let addr = seen
+                .get(&p.device_id)
+                .map(|s| s.addr.to_string())
+                .or_else(|| p.last_tcp_addr.clone())
+                .unwrap_or_default();
+            out.push((
+                p.device_id.clone(),
+                p.device_name.clone(),
+                p.device_kind.clone(),
+                addr,
+                true,
+                p.connected,
+            ));
+        }
+        for s in seen.values() {
+            if !peers.iter().any(|p| p.device_id == s.device_id) {
+                out.push((
+                    s.device_id.clone(),
+                    s.device_name.clone(),
+                    s.device_kind.clone(),
+                    s.addr.to_string(),
+                    false,
+                    false,
+                ));
+            }
+        }
+        out
+    }
+
     pub fn discovered_unpaired(&self) -> Vec<LinkPeerSighting> {
         let paired: HashSet<String> = self
             .manager
@@ -339,6 +392,39 @@ impl LinkHandle {
 
     /// Resuelve una referencia a un peer (id completo, prefijo del id o
     /// nombre, sin distinguir mayúsculas) entre emparejados y descubiertos.
+    /// Como [`Self::resolve`], pero solo para otro PC (archivos por el
+    /// enlace, carpetas, pantalla): un teléfono no entiende esos mensajes.
+    pub fn resolve_pc(&self, reference: &str) -> anyhow::Result<String> {
+        let id = self.resolve(reference)?;
+        match self.manager.peers().into_iter().find(|p| p.device_id == id) {
+            Some(p) if p.device_kind == "desktop" => Ok(id),
+            Some(p) => anyhow::bail!(
+                "«{}» no es un PC: para mandarle archivos usa Quick Share o Bluetooth",
+                p.device_name
+            ),
+            None => anyhow::bail!("ese dispositivo no está emparejado"),
+        }
+    }
+
+    /// Como [`Self::resolve`], pero solo para funciones de teléfono (SMS,
+    /// fotos, llamadas, cámara…): si el dispositivo es otro PC falla al
+    /// momento en vez de esperar una respuesta que nunca llegará.
+    pub fn resolve_phone(&self, reference: &str) -> anyhow::Result<String> {
+        let id = self.resolve(reference)?;
+        if let Some(peer) = self
+            .manager
+            .peers()
+            .into_iter()
+            .find(|p| p.device_id == id && p.device_kind == "desktop")
+        {
+            anyhow::bail!(
+                "«{}» es un PC: esa función solo está disponible con teléfonos",
+                peer.device_name
+            );
+        }
+        Ok(id)
+    }
+
     pub fn resolve(&self, reference: &str) -> anyhow::Result<String> {
         let reference = reference.trim();
         let mut candidates: Vec<(String, String)> = self
@@ -500,6 +586,8 @@ pub struct LinkOptions {
     /// notificaciones no deben reenviarse (p. ej. el `Notifier` de
     /// transferencias del binario principal).
     pub ignore_senders: HashSet<String>,
+    /// Dónde se guardan los archivos recibidos.
+    pub download_dir: std::path::PathBuf,
 }
 
 /// Arranca todo el enlace en segundo plano y devuelve su handle.
@@ -512,7 +600,15 @@ pub async fn start(opts: LinkOptions) -> anyhow::Result<LinkHandle> {
     bt_adapter::apply(&settings.get().bt_adapter);
 
     // Bluetooth es opcional: sin adaptador, el enlace funciona solo por Wi-Fi.
-    let (bt, transfer_bt, bt_address) = match start_bluetooth().await {
+    // `KUSHARE_TEST_NO_BT=1`: para correr un segundo daemon de pruebas en el
+    // mismo PC (BlueZ solo admite un registro de cada perfil por equipo).
+    let no_bt = std::env::var_os("KUSHARE_TEST_NO_BT").is_some();
+    let bluetooth = if no_bt {
+        Err(anyhow::anyhow!("desactivado con KUSHARE_TEST_NO_BT"))
+    } else {
+        start_bluetooth().await
+    };
+    let (bt, transfer_bt, bt_address) = match bluetooth {
         Ok((bt, transfer, addr)) => (Some(bt), transfer, Some(addr)),
         Err(err) => {
             tracing::warn!(?err, "enlace por Bluetooth no disponible");
@@ -538,6 +634,7 @@ pub async fn start(opts: LinkOptions) -> anyhow::Result<LinkHandle> {
     let features =
         features::Features::start(manager.clone(), dirs.cache_dir(), dirs.data_dir(), settings);
     let phone_mpris = phone_mpris::PhoneMpris::start(manager.clone(), features.clone(), &events);
+    let streams = streams::Streams::new(manager.clone());
     let handle = LinkHandle {
         manager: manager.clone(),
         discovered: Arc::default(),
@@ -555,8 +652,23 @@ pub async fn start(opts: LinkOptions) -> anyhow::Result<LinkHandle> {
         usbnet: usbnet::UsbNet::new(),
         phone_mpris,
         plugins: plugins::Plugins::open(dirs.config_dir(), dirs.data_dir()),
+        files: files::FileTransfers::start(manager.clone(), opts.download_dir.clone()),
+        streams: streams.clone(),
+        mounts: mounts::Mounts::new(streams),
         receive_requests,
     };
+    {
+        let resolver = handle.clone();
+        if let Err(err) = handle
+            .streams
+            .serve_local(move |reference| resolver.resolve_pc(reference))
+        {
+            tracing::warn!(
+                ?err,
+                "sin socket local de canales (`kushare rsh` no funcionará)"
+            );
+        }
+    }
     handle.plugins.rescan();
     // Tarjetas de plugins al teléfono cuando cambian (como mucho cada 5 s:
     // un plugin puede mandar estado a menudo y esto gasta batería allí).
@@ -632,7 +744,7 @@ pub async fn start(opts: LinkOptions) -> anyhow::Result<LinkHandle> {
     // buscar solo bajo demanda (ver `LinkHandle::scan`). El anunciante debe
     // vivir lo que el proceso.
     let mut advertiser = MdnsAdvertiser::new()?;
-    advertiser.start_advertising_link(manager.device_id(), &opts.device_name, port)?;
+    advertiser.start_advertising_link(manager.device_id(), &opts.device_name, "desktop", port)?;
     *handle.advertiser.lock().expect("mutex envenenado") = Some(advertiser);
 
     // Reconexión
@@ -728,6 +840,10 @@ pub async fn start(opts: LinkOptions) -> anyhow::Result<LinkHandle> {
         .features
         .take_new_qr()
         .expect("el receptor de códigos QR se toma una sola vez");
+    let mut file_events = handle
+        .files
+        .take_events()
+        .expect("los avisos de archivos se toman una sola vez");
     let (proximity_tx, mut proximity_rx) = mpsc::unbounded_channel();
     let loop_handle = handle.clone();
     tokio::spawn(async move {
@@ -745,6 +861,7 @@ pub async fn start(opts: LinkOptions) -> anyhow::Result<LinkHandle> {
             proximity_tx,
             lock_prompts: HashMap::new(),
             qr_prompts: HashMap::new(),
+            file_prompts: HashMap::new(),
         };
         loop {
             tokio::select! {
@@ -754,6 +871,7 @@ pub async fn start(opts: LinkOptions) -> anyhow::Result<LinkHandle> {
                 Some(r) = receive_rx.recv() => ui.ask_receive(r).await,
                 Some(p) = new_photos.recv() => ui.show_new_photos(p).await,
                 Some(q) = new_qr.recv() => ui.show_qr(q).await,
+                Some(f) = file_events.recv() => ui.show_file_event(f).await,
                 Some(e) = proximity_rx.recv() => ui.on_proximity(e).await,
                 else => break,
             }
@@ -870,6 +988,8 @@ struct DesktopUi {
     lock_prompts: HashMap<u32, (String, Arc<std::sync::atomic::AtomicBool>)>,
     /// Avisos de códigos QR → el código.
     qr_prompts: HashMap<u32, qr::QrEntry>,
+    /// Avisos de archivo recibido → su ruta (para Abrir / Mostrar carpeta).
+    file_prompts: HashMap<u32, std::path::PathBuf>,
 }
 
 impl DesktopUi {
@@ -977,6 +1097,90 @@ impl DesktopUi {
         };
         if let Err(err) = result {
             tracing::info!(?err, "acción de código QR fallida");
+        }
+    }
+
+    /// Avisos de archivos por el enlace: recibido (con Abrir / Mostrar
+    /// carpeta; en un lote, uno solo al llegar el último), enviado o fallido.
+    async fn show_file_event(&mut self, event: files::FileEvent) {
+        use files::FileEvent;
+        match event {
+            FileEvent::Received {
+                peer,
+                path,
+                index,
+                count,
+            } => {
+                if index < count {
+                    return;
+                }
+                let name = self.peer_name(&peer);
+                let file = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let (summary, body) = if count > 1 {
+                    (
+                        tf("daemon.files_received", &[("n", &count), ("name", &name)]),
+                        path.parent()
+                            .map(|d| d.display().to_string())
+                            .unwrap_or_default(),
+                    )
+                } else {
+                    (tf("daemon.file_received", &[("name", &name)]), file)
+                };
+                let mut actions = vec![("default".into(), t("daemon.file_open").into())];
+                if count == 1 {
+                    actions.push((FILE_OPEN.into(), t("daemon.file_open").into()));
+                }
+                actions.push((FILE_FOLDER.into(), t("daemon.file_folder").into()));
+                let target = if count > 1 {
+                    // «Abrir» en un lote abre la carpeta.
+                    path.parent().map(|d| d.to_path_buf()).unwrap_or(path)
+                } else {
+                    path
+                };
+                match self
+                    .notifier
+                    .notify_full(&MirrorNotification {
+                        app_name: "kushare".into(),
+                        summary,
+                        body,
+                        actions,
+                        ..Default::default()
+                    })
+                    .await
+                {
+                    Ok(id) => {
+                        if self.file_prompts.len() > 20 {
+                            self.file_prompts.clear();
+                        }
+                        self.file_prompts.insert(id, target);
+                    }
+                    Err(err) => tracing::debug!(?err, "no se pudo avisar del archivo recibido"),
+                }
+            }
+            FileEvent::Sent { peer, names } => {
+                let name = self.peer_name(&peer);
+                let body = if names.len() == 1 {
+                    tf("daemon.file_sent", &[("file", &names[0]), ("name", &name)])
+                } else {
+                    tf("daemon.files_sent", &[("n", &names.len()), ("name", &name)])
+                };
+                let _ = self.notifier.notify("kushare", &body).await;
+            }
+            FileEvent::Failed {
+                peer,
+                name: file,
+                error,
+            } => {
+                let name = self.peer_name(&peer);
+                let body = tf(
+                    "daemon.file_failed",
+                    &[("file", &file), ("name", &name), ("error", &error)],
+                );
+                let _ = self.notifier.notify("kushare", &body).await;
+            }
         }
     }
 
@@ -1136,6 +1340,11 @@ impl DesktopUi {
                         tracing::info!(device_id, %err, "acción de plugin desde el teléfono");
                     }
                     None
+                } else if feature.kind.as_ref().is_some_and(|k| {
+                    self.handle.files.on_remote(device_id, k)
+                        || self.handle.streams.on_remote(device_id, k)
+                }) {
+                    None
                 } else {
                     self.handle.features.on_remote(device_id, feature.clone())
                 }
@@ -1154,6 +1363,8 @@ impl DesktopUi {
                 None
             }
             LinkEvent::PeerDisconnected { device_id } => {
+                // Canales (y con ellos los montajes) de ese PC.
+                self.handle.streams.peer_gone(device_id);
                 self.proximity.on_disconnected(
                     device_id,
                     self.handle.features.settings.get().dynamic_lock,
@@ -1432,6 +1643,22 @@ impl DesktopUi {
                 }
                 if let Some((peer, photo)) = self.photo_prompts.get(&id).cloned() {
                     self.on_photo_action(&peer, &photo, &action);
+                    return;
+                }
+                if let Some(path) = self.file_prompts.get(&id) {
+                    let target = if action == FILE_FOLDER && !path.is_dir() {
+                        path.parent().map(|d| d.to_path_buf())
+                    } else {
+                        Some(path.clone())
+                    };
+                    if let Some(target) = target {
+                        let _ = std::process::Command::new("xdg-open")
+                            .arg(target)
+                            .stdin(std::process::Stdio::null())
+                            .stdout(std::process::Stdio::null())
+                            .stderr(std::process::Stdio::null())
+                            .spawn();
+                    }
                     return;
                 }
                 if action == RECEIVE_ACCEPT || action == RECEIVE_REJECT {
