@@ -4,7 +4,7 @@ Todos los cambios notables de kushare (cliente de escritorio). Formato basado en
 [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/); versionado
 [SemVer](https://semver.org/lang/es/).
 
-## [Sin publicar]
+## [0.10.0] - 2026-12-15
 
 ### Añadido
 - **Enlace entre PCs** (primera parte): dos PCs con kushare se emparejan igual que con el teléfono (*Dispositivos → Buscar*, o `kushare pair`) y comparten estado, reproductores, salidas de audio y, si se activan, notificaciones. Las funciones de teléfono (SMS, fotos, llamadas, cámara…) contestan al momento «es un PC» en vez de esperar.
