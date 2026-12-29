@@ -22,10 +22,10 @@ impl App {
                     self.angle
                 ),
                 text(tf("gui.pairing.title", &[("name", &p.name)]))
-                    .size(26)
-                    .font(EXTRA_BOLD),
+                    .size(style::display(26.0))
+                    .font(style::heavy()),
                 text(t("gui.pairing.hint")).color(c.on_surface_variant),
-                container(text(pin).size(54).font(EXTRA_BOLD))
+                container(text(pin).size(54).font(style::heavy()))
                     .padding(Padding::from([10, 34]))
                     .style(style::card(
                         c.primary_container,
@@ -91,7 +91,7 @@ impl App {
         self.dialog(
             c,
             column![
-                text(title).size(24).font(EXTRA_BOLD),
+                text(title).size(style::display(24.0)).font(style::heavy()),
                 list,
                 row![
                     space().width(Length::Fill),
@@ -120,8 +120,8 @@ impl App {
             c,
             column![
                 text(t("gui.settings.diagnostics"))
-                    .size(26)
-                    .font(EXTRA_BOLD),
+                    .size(style::display(26.0))
+                    .font(style::heavy()),
                 body,
                 row![
                     space().width(Length::Fill),

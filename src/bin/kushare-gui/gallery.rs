@@ -68,7 +68,7 @@ impl App {
                             ..c.primary
                         },
                         width: if glow > 0.0 { 3.0 } else { 0.0 },
-                        radius: 14.0.into(),
+                        radius: style::corner(14.0).into(),
                     },
                     ..Default::default()
                 });

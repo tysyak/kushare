@@ -10,27 +10,19 @@ use iced::widget::{column, text_editor};
 
 pub fn run(title: String, body: String) -> iced::Result {
     let config = GuiConfig::load();
-    // Sin el tema del sistema a mano: «Sistema» va como oscuro, que es lo
-    // que usa casi todo el mundo con kushare; los temas fijos se respetan.
-    let appearance = match config.theme {
-        ThemeMode::Light => Appearance::Light,
-        ThemeMode::Dark => Appearance::Dark,
-        ThemeMode::Oled => Appearance::Oled,
-        ThemeMode::System if config.oled_when_system_dark => Appearance::Oled,
-        ThemeMode::System => Appearance::Dark,
-    };
+    let colors = crate::window_colors(&config);
     iced::application(
         move || Reply {
             title: title.clone(),
             body: body.clone(),
             content: text_editor::Content::new(),
-            appearance,
+            colors,
         },
         Reply::update,
         Reply::view,
     )
     .title(|r: &Reply| tf("gui.reply.window_title", &[("title", &r.title)]))
-    .theme(|r: &Reply| Some(style::iced_theme(r.appearance)))
+    .theme(|r: &Reply| Some(style::iced_theme(r.colors)))
     .subscription(|_| {
         iced::keyboard::listen().filter_map(|event| match event {
             iced::keyboard::Event::KeyPressed { key, modifiers, .. } => match key.as_ref() {
@@ -61,7 +53,7 @@ struct Reply {
     title: String,
     body: String,
     content: text_editor::Content,
-    appearance: Appearance,
+    colors: Colors,
 }
 
 #[derive(Debug, Clone)]
@@ -92,7 +84,7 @@ impl Reply {
     }
 
     fn view(&self) -> Element<'_, ReplyMsg> {
-        let c = style::colors(self.appearance);
+        let c = self.colors;
         let can_send = !self.content.text().trim().is_empty();
         container(
             column![
@@ -108,7 +100,7 @@ impl Reply {
                     .style(move |_: &Theme, status| text_editor::Style {
                         background: c.container_high.into(),
                         border: iced::Border {
-                            radius: 18.0.into(),
+                            radius: style::corner(18.0).into(),
                             width: if matches!(status, text_editor::Status::Focused { .. }) {
                                 2.0
                             } else {

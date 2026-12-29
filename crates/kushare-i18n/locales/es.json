@@ -89,7 +89,6 @@
       "apps_out": "Apps que envío",
       "by_bluetooth": "Por Bluetooth",
       "connected_of": "{connected} conectado(s) de {total}",
-      "connected_via": "Conectado por {via}",
       "disconnected": "Desconectado",
       "n_files": "{n} archivos",
       "network_check": "Diagnóstico de red",
@@ -107,7 +106,8 @@
       "send_file": "Enviar archivo",
       "send_files": "Enviar archivos",
       "send_notifications": "Enviarle mis notificaciones",
-      "unpair": "Desemparejar"
+      "unpair": "Desemparejar",
+      "connected": "Conectado"
     },
     "error": {
       "no_daemon": "el daemon no está corriendo"
@@ -278,7 +278,11 @@
       "remote_input_detail": "El teléfono puede mover el ratón, escribir y bloquear este PC (touchpad, teclado y segunda pantalla de la app).",
       "remote_forget": "Volver a preguntar",
       "remote_forget_detail": "La primera vez que un teléfono controla el PC se pregunta (Permitir, Permitir siempre o Rechazar). Esto retira los permisos dados.",
-      "remote_forgotten": "Los teléfonos tendrán que volver a pedir permiso"
+      "remote_forgotten": "Los teléfonos tendrán que volver a pedir permiso",
+      "accent": "Color de acento",
+      "accent_detail": "Botones y elementos elegidos.",
+      "design": "Estilo",
+      "design_detail": "Formas, bordes y letra de la ventana."
     },
     "theme": {
       "dark": "Oscuro",
@@ -605,6 +609,37 @@
       "lock": "Bloquear",
       "no_daemon": "el daemon de kushare no está en marcha",
       "opening": "Abriendo la pantalla del teléfono…"
+    },
+    "accent": {
+      "kushare": "Violeta kushare",
+      "native": "Del estilo",
+      "system": "Del escritorio",
+      "system_unavailable": "Tu escritorio no indica un color de acento: se usa el del estilo."
+    },
+    "design": {
+      "adwaita": "Adwaita",
+      "adwaita_detail": "Como las apps de GNOME",
+      "expressive": "Expressive",
+      "expressive_detail": "Material 3, como la app del teléfono",
+      "fluent": "Fluent",
+      "fluent_detail": "Como Windows 11",
+      "linear": "Linear",
+      "linear_detail": "Sobrio, bordes finos (estilo Raycast)"
+    },
+    "via": {
+      "bluetooth": "Por Bluetooth",
+      "hybrid": "Por Bluetooth y Wi-Fi",
+      "wifi": "Por Wi-Fi"
+    },
+    "welcome": {
+      "done": "Listo",
+      "got_it": "Entendido",
+      "mode": "Claro u oscuro",
+      "reminder_detail": "Te lo marcamos en el menú. Este aviso no volverá a salir.",
+      "reminder_title": "Puedes cambiarlo cuando quieras",
+      "reminder_where": "En el menú:",
+      "subtitle": "Lo que elijas se aplica al momento, para que lo veas detrás.",
+      "title": "¿Cómo quieres ver kushare?"
     }
   },
   "tray": {

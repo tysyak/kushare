@@ -26,6 +26,7 @@ pub enum Icon {
     ThemeLight,
     ThemeDark,
     ThemeOled,
+    Palette,
     Play,
     Pause,
     Next,
@@ -231,6 +232,9 @@ impl Icon {
                 "M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z"
             }
             Icon::Reply => "M10 9V5l-7 7 7 7v-4.1c5 0 8.5 1.6 11 5.1-1-5-4-10-11-11z",
+            Icon::Palette => {
+                "M12 3c-4.97 0-9 4.03-9 9s4.03 9 9 9c.83 0 1.5-.67 1.5-1.5 0-.39-.15-.74-.39-1.01-.23-.26-.38-.61-.38-.99 0-.83.67-1.5 1.5-1.5H16c2.76 0 5-2.24 5-5 0-4.42-4.03-8-9-8zm-5.5 9c-.83 0-1.5-.67-1.5-1.5S5.67 9 6.5 9 8 9.67 8 10.5 7.33 12 6.5 12zm3-4C8.67 8 8 7.33 8 6.5S8.67 5 9.5 5s1.5.67 1.5 1.5S10.33 8 9.5 8zm5 0c-.83 0-1.5-.67-1.5-1.5S13.67 5 14.5 5s1.5.67 1.5 1.5S15.33 8 14.5 8zm3 4c-.83 0-1.5-.67-1.5-1.5S16.67 9 17.5 9s1.5.67 1.5 1.5-.67 1.5-1.5 1.5z"
+            }
             Icon::ThemeOled => {
                 "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 17.93V4.07c3.94.49 7 3.85 7 7.93s-3.06 7.44-7 7.93z"
             }
@@ -335,6 +339,32 @@ pub fn shape_icon<'a, M: 'a>(
     size: f32,
     angle: f32,
 ) -> Element<'a, M> {
+    use super::style::{Design, design};
+    // Las formas orgánicas (y que giren) son de Material Expressive; los
+    // demás estilos usan una baldosa sobria: cuadro redondeado o círculo.
+    if design() != Design::Expressive {
+        let side = (size * 0.8).round();
+        let r = match design() {
+            Design::Adwaita => side / 2.0,
+            Design::Linear => side * 0.24,
+            _ => side * 0.16,
+        };
+        return container(
+            container(center(icon.view(side * 0.5, content)))
+                .width(Length::Fixed(side))
+                .height(Length::Fixed(side))
+                .style(move |_: &iced::Theme| container::Style {
+                    background: Some(container_color.into()),
+                    border: iced::Border {
+                        radius: r.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
+        )
+        .center(Length::Fixed(size))
+        .into();
+    }
     let shape = svg(blob_handle(blob, container_color))
         .width(Length::Fixed(size))
         .height(Length::Fixed(size))

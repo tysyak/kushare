@@ -32,13 +32,7 @@ static RECEIVER: Mutex<Option<std_mpsc::Receiver<VideoEvent>>> = Mutex::new(None
 
 pub fn run(peer: String, profile: String) -> iced::Result {
     let config = GuiConfig::load();
-    let appearance = match config.theme {
-        ThemeMode::Light => Appearance::Light,
-        ThemeMode::Dark => Appearance::Dark,
-        ThemeMode::Oled => Appearance::Oled,
-        ThemeMode::System if config.oled_when_system_dark => Appearance::Oled,
-        ThemeMode::System => Appearance::Dark,
-    };
+    let colors = crate::window_colors(&config);
     let (tx, rx) = std_mpsc::channel();
     let _ = SENDER.set(tx);
     *RECEIVER.lock().expect("mutex envenenado") = Some(rx);
@@ -52,7 +46,7 @@ pub fn run(peer: String, profile: String) -> iced::Result {
             let mut v = Viewer {
                 peer: peer.clone(),
                 profile: profile.clone(),
-                appearance,
+                colors,
                 frame: None,
                 status: t("gui.phone_screen.connecting").into(),
                 input: Arc::new(Mutex::new(None)),
@@ -68,7 +62,7 @@ pub fn run(peer: String, profile: String) -> iced::Result {
         Viewer::view,
     )
     .title(|v: &Viewer| tf("gui.phone_screen.title", &[("device", &v.peer)]))
-    .theme(|v: &Viewer| Some(style::iced_theme(v.appearance)))
+    .theme(|v: &Viewer| Some(style::iced_theme(v.colors)))
     .subscription(|_| {
         Subscription::batch([
             Subscription::run(video_events).map(ViewerMsg::Video),
@@ -124,7 +118,7 @@ fn video_events() -> impl iced::futures::Stream<Item = VideoEvent> {
 struct Viewer {
     peer: String,
     profile: String,
-    appearance: Appearance,
+    colors: Colors,
     frame: Option<(image::Handle, u32, u32)>,
     status: String,
     /// Mitad de escritura del socket (para mandar toques y teclas).
@@ -268,7 +262,7 @@ impl Viewer {
     }
 
     fn view(&self) -> Element<'_, ViewerMsg> {
-        let c = style::colors(self.appearance);
+        let c = self.colors;
         let nav = |label: String, key: &'static str| {
             button(text(label).size(13))
                 .padding([6, 12])

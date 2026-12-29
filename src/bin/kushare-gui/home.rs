@@ -25,12 +25,9 @@ impl App {
             ),
             DaemonState::Running if !connected.is_empty() => (
                 t("gui.home.connected"),
-                connected
-                    .iter()
-                    .map(|p| format!("{} · {}", p.name, p.via()))
-                    .collect::<Vec<_>>()
-                    .join("   "),
-                if connected.iter().any(|p| p.via().starts_with("Bluetooth")) {
+                // Los conectados van como etiquetas (ver abajo).
+                String::new(),
+                if connected.iter().any(|p| p.over_bt()) {
                     Icon::Bluetooth
                 } else {
                     Icon::Wifi
@@ -92,9 +89,17 @@ impl App {
                     92.0,
                     if active { self.angle } else { 0.0 }
                 ),
-                column![text(title).size(38).font(EXTRA_BOLD), text(detail).size(15)]
-                    .spacing(4)
-                    .width(Length::Fill),
+                column![
+                    text(title).size(style::display(38.0)).font(style::heavy()),
+                    if matches!(self.state, DaemonState::Running) && !connected.is_empty() {
+                        // Etiquetas sobre el color del héroe, con un velo del texto.
+                        chips::peer_chips(&connected, style::mix(bg, fg, 0.12), fg)
+                    } else {
+                        text(detail).size(15).into()
+                    }
+                ]
+                .spacing(6)
+                .width(Length::Fill),
                 daemon_button,
             ]
             .spacing(22)
@@ -118,7 +123,7 @@ impl App {
                 column![
                     shape_icon(icon, blob, acc, on_acc, 60.0, 0.0),
                     space().height(18),
-                    text(title).size(28).font(EXTRA_BOLD),
+                    text(title).size(style::display(28.0)).font(style::heavy()),
                     text(sub).size(13),
                 ]
                 .spacing(2),
@@ -411,13 +416,20 @@ impl App {
                 0.0,
             ),
             column![
-                text(&p.name).size(26).font(EXTRA_BOLD),
-                text(if p.connected {
-                    tf("gui.devices.connected_via", &[("via", &p.via())])
-                } else {
-                    t("gui.devices.disconnected").to_string()
-                })
-                .size(14),
+                text(&p.name)
+                    .size(style::display(26.0))
+                    .font(style::heavy()),
+                row![
+                    text(if p.connected {
+                        t("gui.devices.connected")
+                    } else {
+                        t("gui.devices.disconnected")
+                    })
+                    .size(14),
+                    chips::transport_icons(p, 16.0, fg),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
             ]
             .width(Length::Fill),
         ]
@@ -499,13 +511,15 @@ impl App {
                             outgoing: true
                         }),
                     send_button,
-                    space().width(Length::Fill),
                     button(labeled(Icon::LinkOff, t("gui.devices.unpair"), c.primary))
                         .style(style::button(c, ButtonKind::Text))
                         .on_press(Message::Unpair(p.id.clone())),
                 ]
                 .spacing(10)
-                .align_y(Alignment::Center),
+                .align_y(Alignment::Center)
+                // Baja de línea si la ventana es estrecha (antes se salía de la tarjeta).
+                .wrap()
+                .vertical_spacing(8),
             ]
             .extend((p.kind == "desktop" && p.connected).then(|| self.screen_row(c, p)))
             .spacing(10),
@@ -536,7 +550,9 @@ impl App {
                     72.0,
                     0.0
                 ),
-                text(t("gui.phone.none")).size(22).font(EXTRA_BOLD),
+                text(t("gui.phone.none"))
+                    .size(style::display(22.0))
+                    .font(style::heavy()),
                 text(what).size(14).color(c.on_surface_variant),
             ]
             .spacing(10)

@@ -19,18 +19,15 @@ pub struct Peer {
 }
 
 impl Peer {
-    /// "Bluetooth" / "Wi-Fi" según el transporte.
-    pub fn via(&self) -> &'static str {
-        // Modo híbrido con el enlace de datos abierto.
-        if self.transport.starts_with("bluetooth") && self.transport.contains("+ datos wifi") {
-            "Bluetooth + Wi-Fi"
-        } else if self.transport.starts_with("bluetooth") {
-            "Bluetooth"
-        } else if self.transport.starts_with("wifi") {
-            "Wi-Fi"
-        } else {
-            "?"
-        }
+    /// El enlace va por Bluetooth (sola o en modo híbrido).
+    pub fn over_bt(&self) -> bool {
+        self.transport.starts_with("bluetooth")
+    }
+
+    /// Hay Wi-Fi: enlace por Wi-Fi, o híbrido con el enlace de datos abierto.
+    pub fn over_wifi(&self) -> bool {
+        self.transport.starts_with("wifi")
+            || (self.over_bt() && self.transport.contains("+ datos wifi"))
     }
 }
 

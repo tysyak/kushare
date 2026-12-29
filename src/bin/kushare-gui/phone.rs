@@ -43,7 +43,7 @@ impl App {
                         .into(),
                 ),
                 border: iced::Border {
-                    radius: 22.0.into(),
+                    radius: style::corner(22.0).into(),
                     ..Default::default()
                 },
                 ..Default::default()
@@ -53,7 +53,7 @@ impl App {
                 .width(Length::Fill)
                 .height(Length::Fixed(180.0))
                 .content_fit(iced::ContentFit::Cover)
-                .border_radius(22.0)
+                .border_radius(style::corner(22.0))
                 .into()
         } else if !colors.is_empty() {
             let a = argb(colors[0]);
@@ -69,7 +69,7 @@ impl App {
                             .into(),
                     ),
                     border: iced::Border {
-                        radius: 22.0.into(),
+                        radius: style::corner(22.0).into(),
                         ..Default::default()
                     },
                     ..Default::default()
@@ -194,7 +194,9 @@ impl App {
                 0.0
             ),
             column![
-                text(&p.name).size(26).font(EXTRA_BOLD),
+                text(&p.name)
+                    .size(style::display(26.0))
+                    .font(style::heavy()),
                 text(battery_text).size(15),
             ]
             .width(Length::Fill),

@@ -26,8 +26,8 @@ impl App {
                             .clone()
                             .unwrap_or_else(|| t("gui.send.no_file").into())
                     )
-                    .size(26)
-                    .font(EXTRA_BOLD),
+                    .size(style::display(26.0))
+                    .font(style::heavy()),
                     text(t("gui.send.hint")).size(14),
                 ]
                 .width(Length::Fill),
@@ -100,45 +100,27 @@ impl App {
     }
 
     pub(crate) fn settings(&self, c: Colors) -> Element<'_, Message> {
-        let segments = row(ThemeMode::ALL.iter().enumerate().map(|(i, mode)| {
-            let icon = match mode {
-                ThemeMode::System => Icon::ThemeSystem,
-                ThemeMode::Light => Icon::ThemeLight,
-                ThemeMode::Dark => Icon::ThemeDark,
-                ThemeMode::Oled => Icon::ThemeOled,
-            };
-            let selected = self.config.theme == *mode;
-            button(
-                column![
-                    icon.view(22.0, if selected { c.on_primary } else { c.on_surface }),
-                    text(mode.label()).size(13).font(SEMIBOLD)
-                ]
-                .align_x(Alignment::Center)
-                .width(Length::Fill)
-                .spacing(4),
-            )
-            .padding(Padding::from([12, 0]))
-            .width(Length::Fill)
-            .style(style::button(
-                c,
-                ButtonKind::Segment {
-                    selected,
-                    first: i == 0,
-                    last: i == ThemeMode::ALL.len() - 1,
-                },
-            ))
-            .on_press(Message::SetTheme(*mode))
-            .into()
-        }))
-        .spacing(3);
-
         let mut theme_card = column![
             text(t("gui.settings.theme")).size(22).font(BOLD),
             text(t("gui.settings.theme_detail"))
                 .size(13)
                 .color(c.on_surface_variant),
             space().height(8),
-            segments,
+            self.theme_mode_picker(c),
+            space().height(6),
+            text(t("gui.settings.design")).size(16).font(SEMIBOLD),
+            text(t("gui.settings.design_detail"))
+                .size(13)
+                .color(c.on_surface_variant),
+            space().height(4),
+            self.design_picker(c),
+            space().height(6),
+            text(t("gui.settings.accent")).size(16).font(SEMIBOLD),
+            text(t("gui.settings.accent_detail"))
+                .size(13)
+                .color(c.on_surface_variant),
+            space().height(4),
+            self.accent_picker(c),
         ]
         .spacing(4);
         if self.config.theme == ThemeMode::System {

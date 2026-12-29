@@ -89,7 +89,6 @@
       "apps_out": "Apps I send",
       "by_bluetooth": "Over Bluetooth",
       "connected_of": "{connected} of {total} connected",
-      "connected_via": "Connected over {via}",
       "disconnected": "Disconnected",
       "n_files": "{n} files",
       "network_check": "Network check",
@@ -107,7 +106,8 @@
       "send_file": "Send file",
       "send_files": "Send files",
       "send_notifications": "Send it my notifications",
-      "unpair": "Unpair"
+      "unpair": "Unpair",
+      "connected": "Connected"
     },
     "error": {
       "no_daemon": "the daemon is not running"
@@ -278,7 +278,11 @@
       "remote_input_detail": "The phone can move the mouse, type and lock this PC (touchpad, keyboard and second screen in the app).",
       "remote_forget": "Ask again",
       "remote_forget_detail": "The first time a phone controls the PC it is asked (Allow, Allow always or Deny). This revokes the permissions given.",
-      "remote_forgotten": "Phones will have to ask for permission again"
+      "remote_forgotten": "Phones will have to ask for permission again",
+      "accent": "Accent color",
+      "accent_detail": "Buttons and selected items.",
+      "design": "Style",
+      "design_detail": "Window shapes, borders and font."
     },
     "theme": {
       "dark": "Dark",
@@ -605,6 +609,37 @@
       "lock": "Lock",
       "no_daemon": "the kushare daemon is not running",
       "opening": "Opening the phone screen…"
+    },
+    "accent": {
+      "kushare": "kushare violet",
+      "native": "Style's own",
+      "system": "From desktop",
+      "system_unavailable": "Your desktop doesn't set an accent color: the style's own is used."
+    },
+    "design": {
+      "adwaita": "Adwaita",
+      "adwaita_detail": "Like GNOME apps",
+      "expressive": "Expressive",
+      "expressive_detail": "Material 3, like the phone app",
+      "fluent": "Fluent",
+      "fluent_detail": "Like Windows 11",
+      "linear": "Linear",
+      "linear_detail": "Understated, thin borders (Raycast-like)"
+    },
+    "via": {
+      "bluetooth": "Over Bluetooth",
+      "hybrid": "Over Bluetooth and Wi-Fi",
+      "wifi": "Over Wi-Fi"
+    },
+    "welcome": {
+      "done": "Done",
+      "got_it": "Got it",
+      "mode": "Light or dark",
+      "reminder_detail": "It's highlighted in the menu. This message won't show again.",
+      "reminder_title": "You can change it anytime",
+      "reminder_where": "In the menu:",
+      "subtitle": "Your choice applies right away, so you can see it behind.",
+      "title": "How do you want kushare to look?"
     }
   },
   "tray": {

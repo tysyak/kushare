@@ -4,6 +4,14 @@ Todos los cambios notables de kushare (cliente de escritorio). Formato basado en
 [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/); versionado
 [SemVer](https://semver.org/lang/es/).
 
+## [0.12.0] - 2026-12-29
+
+### Añadido
+- **Estilos de la ventana**: además de Material 3 Expressive (el de siempre, igual que la app del teléfono), *Linear* (sobrio, bordes finos, estilo Raycast), *Adwaita* (como las apps de GNOME) y *Fluent* (como Windows 11). Cambian formas, bordes, botones y letra (Inter, Adwaita Sans o la del sistema), al momento y sin reiniciar; fuera de Expressive no quedan los rasgos de Material (iconos en formas orgánicas, tarjetas de color tonal, titulares enormes). Independientes de claro/oscuro/OLED.
+- **Color de acento** elegible: el del estilo, el violeta de kushare o el del escritorio (portal `org.freedesktop.appearance`; sigue sus cambios en caliente, y si el escritorio no lo da se usa el del estilo). Los demás colores se derivan del acento con contraste suficiente (WCAG 4,5:1, comprobado en un test para todos los estilos).
+- **Iconos en lugar de «Bluetooth» / «Wi-Fi»** en la GUI (el nombre sale al pasar el ratón), y en *Inicio* los dispositivos conectados salen como **etiquetas** en vez de una línea de texto. En *Dispositivos*, los botones de cada tarjeta bajan de línea si la ventana es estrecha (antes «Desemparejar» se salía).
+- **Bienvenida** la primera vez que se abre la ventana: pregunta el estilo, claro u oscuro y el acento, con la vista previa al momento detrás, y luego recuerda dónde cambiarlo (*Ajustes → Tema*, marcado en el menú). No vuelve a salir, tampoco tras actualizar.
+
 ## [0.11.0] - 2026-12-28
 
 ### Añadido

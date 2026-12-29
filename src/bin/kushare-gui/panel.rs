@@ -99,14 +99,9 @@ impl App {
 
     /// Conexión y batería en una línea: iconos y texto.
     fn status_line<'a>(&self, c: Colors, p: &Peer) -> Element<'a, Message> {
-        let via = p.via();
-        let mut line = row![].spacing(6).align_y(Alignment::Center);
-        if via.contains("Bluetooth") {
-            line = line.push(Icon::Bluetooth.view(16.0, c.on_surface_variant));
-        }
-        if via.contains("Wi-Fi") {
-            line = line.push(Icon::Wifi.view(16.0, c.on_surface_variant));
-        }
+        let mut line = row![chips::transport_icons(p, 16.0, c.on_surface_variant)]
+            .spacing(6)
+            .align_y(Alignment::Center);
         if let Some((battery, ..)) = self.snapshot.states.get(&p.id)
             && battery.0
         {
@@ -177,9 +172,6 @@ impl App {
                 row![
                     text("●").size(12).color(c.primary),
                     text(t("gui.panel.connected")).size(13),
-                    text(format!("· {}", p.via()))
-                        .size(13)
-                        .color(c.on_surface_variant),
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center),
@@ -485,7 +477,7 @@ impl App {
                 .style(move |_: &Theme| container::Style {
                     background: Some(c.secondary_container.into()),
                     border: iced::Border {
-                        radius: 10.0.into(),
+                        radius: style::corner(10.0).into(),
                         ..Default::default()
                     },
                     ..Default::default()
@@ -496,7 +488,7 @@ impl App {
                 .width(Length::Fixed(52.0))
                 .height(Length::Fixed(52.0))
                 .content_fit(iced::ContentFit::Cover)
-                .border_radius(10.0)
+                .border_radius(style::corner(10.0))
                 .into()
         };
         let media = |action: &'static str| Message::Media {

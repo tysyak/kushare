@@ -1,12 +1,15 @@
 //! `kushare-gui`: interfaz gráfica de escritorio de kushare (iced), con lo
 //! mismo que la app Android: estado del enlace, dispositivos (emparejar con
 //! PIN, direcciones de notificaciones, filtros por app), enviar archivos y
-//! ajustes de tema (Sistema, Claro, Oscuro, OLED). No hace red por su
-//! cuenta: controla al daemon `kushare` por D-Bus.
+//! ajustes de tema (Sistema, Claro, Oscuro, OLED; estilos Expressive,
+//! Linear, Adwaita y Fluent; color de acento). No hace red por su cuenta:
+//! controla al daemon `kushare` por D-Bus.
 
+mod accent;
 mod anim;
 mod calls;
 mod camera;
+mod chips;
 mod clip;
 mod daemon;
 mod dialogs;
@@ -28,6 +31,7 @@ mod settings;
 mod sms;
 mod style;
 mod viewer;
+mod welcome;
 
 use daemon::{Event, Peer, Snapshot};
 use iced::font::Weight;
@@ -43,20 +47,19 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
-use style::{Appearance, ButtonKind, Colors, Shape, ThemeMode};
+use style::{Accent, Appearance, ButtonKind, Colors, Design, Shape, ThemeMode};
 
 const BOLD: Font = Font {
     weight: Weight::Bold,
-    ..Font::DEFAULT
-};
-const EXTRA_BOLD: Font = Font {
-    weight: Weight::ExtraBold,
     ..Font::DEFAULT
 };
 const SEMIBOLD: Font = Font {
     weight: Weight::Semibold,
     ..Font::DEFAULT
 };
+
+/// Desplazable del menú (riel o pestañas).
+const NAV_SCROLL: &str = "kushare-nav";
 
 /// Tamaño inicial: cabe el panel del teléfono al lado de la página.
 const WINDOW_SIZE: iced::Size = iced::Size::new(1280.0, 800.0);
@@ -120,6 +123,14 @@ struct GuiConfig {
     /// Panel del teléfono (estado + notificaciones) al lado de la página,
     /// si cabe.
     side_panel: bool,
+    /// Estilo de diseño (Expressive, Linear, Adwaita, Fluent).
+    design: Design,
+    /// De dónde sale el color de acento.
+    accent: Accent,
+    /// Ya se eligió el tema en la bienvenida: no vuelve a salir nunca
+    /// (tampoco tras actualizar). Las configuraciones de antes de los
+    /// estilos no lo tienen, así que la ven una vez.
+    welcome_done: bool,
 }
 
 impl Default for GuiConfig {
@@ -130,6 +141,9 @@ impl Default for GuiConfig {
             animations: true,
             nav: layout::NavPosition::Left,
             side_panel: true,
+            design: Design::Expressive,
+            accent: Accent::Native,
+            welcome_done: false,
         }
     }
 }
@@ -153,6 +167,32 @@ impl GuiConfig {
             }
             let _ = std::fs::write(path, text);
         }
+    }
+}
+
+/// Colores de las ventanas secundarias (responder, pantalla del teléfono):
+/// sin el tema del sistema a mano, «Sistema» va como oscuro (lo que usa casi
+/// todo el mundo con kushare); los temas fijos se respetan. Fija también el
+/// estilo (formas y letra).
+fn window_colors(config: &GuiConfig) -> Colors {
+    let appearance = match config.theme {
+        ThemeMode::Light => Appearance::Light,
+        ThemeMode::Dark => Appearance::Dark,
+        ThemeMode::Oled => Appearance::Oled,
+        ThemeMode::System if config.oled_when_system_dark => Appearance::Oled,
+        ThemeMode::System => Appearance::Dark,
+    };
+    style::set_design(config.design);
+    style::colors(config.design, appearance, accent_color(config.accent, None))
+}
+
+/// Color de acento para la configuración (`None` = el nativo del estilo;
+/// el del sistema cae en el nativo si el escritorio no lo da).
+fn accent_color(accent: Accent, system: Option<Color>) -> Option<Color> {
+    match accent {
+        Accent::Native => None,
+        Accent::Kushare => Some(style::KUSHARE_ACCENT),
+        Accent::System => system,
     }
 }
 
@@ -233,9 +273,19 @@ struct AppFilter {
     apps: Option<AppsReply>,
 }
 
+/// Bienvenida de la primera vez: elegir tema y recordar dónde se cambia.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Welcome {
+    Choose,
+    Reminder,
+}
+
 struct App {
     config: GuiConfig,
     system_dark: bool,
+    /// Acento del escritorio (portal), si lo da.
+    system_accent: Option<Color>,
+    welcome: Option<Welcome>,
     screen: Screen,
     daemon: Option<DaemonProxy<'static>>,
     state: DaemonState,
@@ -343,6 +393,11 @@ enum Message {
     StartDaemon,
     QuitDaemon,
     SetTheme(ThemeMode),
+    SetDesign(Design),
+    SetAccent(Accent),
+    SystemAccent(Option<Color>),
+    WelcomeChosen,
+    WelcomeDismiss,
     SetOledWhenSystemDark(bool),
     SetAnimations(bool),
     SetNav(layout::NavPosition),
@@ -457,9 +512,16 @@ enum Message {
 
 impl App {
     fn new() -> (Self, Task<Message>) {
+        let config = GuiConfig::load();
+        style::set_design(config.design);
+        // Las pruebas con KUSHARE_GUI_SCREEN no la muestran.
+        let welcome = (!config.welcome_done && std::env::var_os("KUSHARE_GUI_SCREEN").is_none())
+            .then_some(Welcome::Choose);
         let app = Self {
-            config: GuiConfig::load(),
+            config,
             system_dark: true,
+            system_accent: None,
+            welcome,
             // KUSHARE_GUI_SCREEN=messages|calls|photos|… abre esa página
             // (útil para capturas y pruebas).
             screen: match std::env::var("KUSHARE_GUI_SCREEN").as_deref() {
@@ -527,12 +589,17 @@ impl App {
         }
     }
 
+    /// Color de acento elegido (`None` = el nativo del estilo).
+    fn accent(&self) -> Option<Color> {
+        accent_color(self.config.accent, self.system_accent)
+    }
+
     fn colors(&self) -> Colors {
-        style::colors(self.appearance())
+        style::colors(self.config.design, self.appearance(), self.accent())
     }
 
     fn theme(&self) -> Option<Theme> {
-        Some(style::iced_theme(self.appearance()))
+        Some(style::iced_theme(self.colors()))
     }
 
     /// Qué cabe en la ventana ahora mismo.
@@ -587,6 +654,9 @@ impl App {
             daemon::events().map(Message::Daemon),
             iced::system::theme_changes().map(Message::SystemTheme),
         ];
+        if self.config.accent == Accent::System {
+            subs.push(accent::system_accent().map(Message::SystemAccent));
+        }
         if self.state == DaemonState::Running {
             // Respaldo por si se pierde alguna señal; más seguido mientras se escanea.
             let every = if self.snapshot.scanning { 1 } else { 10 };
@@ -1069,6 +1139,34 @@ impl App {
             Message::SetTheme(theme) => {
                 self.config.theme = theme;
                 self.config.save();
+                Task::none()
+            }
+            Message::SetDesign(design) => {
+                self.config.design = design;
+                style::set_design(design);
+                self.config.save();
+                Task::none()
+            }
+            Message::SetAccent(accent) => {
+                self.config.accent = accent;
+                self.config.save();
+                Task::none()
+            }
+            Message::SystemAccent(color) => {
+                self.system_accent = color;
+                Task::none()
+            }
+            Message::WelcomeChosen => {
+                // Se guarda ya: aunque se cierre la ventana en el recordatorio,
+                // la bienvenida no vuelve.
+                self.config.welcome_done = true;
+                self.config.save();
+                self.welcome = Some(Welcome::Reminder);
+                // *Ajustes* es la última del menú: que se vea aunque no quepa.
+                iced::widget::operation::snap_to_end(NAV_SCROLL)
+            }
+            Message::WelcomeDismiss => {
+                self.welcome = None;
                 Task::none()
             }
             Message::SetOledWhenSystemDark(on) => {
@@ -1643,6 +1741,9 @@ impl App {
         if let Some(v) = &self.viewer {
             layers = layers.push(self.viewer_view(c, v));
         }
+        if let Some(step) = self.welcome {
+            layers = layers.push(self.welcome_view(c, step));
+        }
         let now = std::time::Instant::now();
         if let Some(t) = &self.toast {
             // Entra desde abajo.
@@ -1695,11 +1796,36 @@ impl App {
         items
     }
 
+    /// Estilo de un elemento del menú. Durante el recordatorio de la
+    /// bienvenida, *Ajustes* lleva un anillo del acento para encontrarlo.
+    fn nav_style(
+        &self,
+        c: Colors,
+        selected: bool,
+        screen: Screen,
+    ) -> impl Fn(&Theme, iced::widget::button::Status) -> iced::widget::button::Style + use<> {
+        let ring = self.welcome == Some(Welcome::Reminder) && screen == Screen::Settings;
+        let base = style::button(c, ButtonKind::Nav(selected));
+        move |theme, status| {
+            let mut st = base(theme, status);
+            if ring {
+                st.border.color = c.primary;
+                st.border.width = 2.0;
+                st.background = Some(c.primary_container.into());
+                st.text_color = c.on_primary_container;
+            }
+            st
+        }
+    }
+
     /// Pestañas en fila (menú arriba o abajo), como en Enlace Móvil.
     fn tabs(&self, c: Colors) -> Element<'_, Message> {
         let shown = self.shown_screen();
         let mut tabs = row![
-            text("ku").size(22).font(EXTRA_BOLD).color(c.primary),
+            text("ku")
+                .size(style::display(22.0))
+                .font(style::heavy())
+                .color(c.primary),
             space().width(8)
         ]
         .spacing(4)
@@ -1723,12 +1849,13 @@ impl App {
                     .align_y(Alignment::Center),
                 )
                 .padding(Padding::from([8, 14]))
-                .style(style::button(c, ButtonKind::Nav(selected)))
+                .style(self.nav_style(c, selected, screen))
                 .on_press(Message::Navigate(screen)),
             );
         }
         container(
             scrollable(tabs.padding(Padding::from([0, 4])))
+                .id(NAV_SCROLL)
                 // Desplazable en ventanas estrechas, sin barra visible.
                 .direction(iced::widget::scrollable::Direction::Horizontal(
                     iced::widget::scrollable::Scrollbar::hidden(),
@@ -1769,13 +1896,16 @@ impl App {
             // descentre el icono.
             .padding(Padding::from([7, 4]))
             .width(Length::Fixed(104.0))
-            .style(style::button(c, ButtonKind::Nav(selected)))
+            .style(self.nav_style(c, selected, screen))
             .on_press(Message::Navigate(screen))
         };
         container(
             scrollable(
                 column![
-                    text("ku").size(26).font(EXTRA_BOLD).color(c.primary),
+                    text("ku")
+                        .size(style::display(26.0))
+                        .font(style::heavy())
+                        .color(c.primary),
                     space().height(8),
                 ]
                 .extend(
@@ -1786,6 +1916,7 @@ impl App {
                 .spacing(4)
                 .align_x(Alignment::Center),
             )
+            .id(NAV_SCROLL)
             // Desplazable para ventanas bajas, sin barra visible.
             .direction(iced::widget::scrollable::Direction::Vertical(
                 iced::widget::scrollable::Scrollbar::hidden(),
@@ -1800,8 +1931,12 @@ impl App {
     fn title<'a>(&self, c: Colors, title: &'a str, subtitle: String) -> Element<'a, Message> {
         column![
             text(title)
-                .size(if self.layout().compact { 30 } else { 44 })
-                .font(EXTRA_BOLD)
+                .size(style::display(if self.layout().compact {
+                    30.0
+                } else {
+                    44.0
+                }))
+                .font(style::heavy())
                 .color(c.on_surface),
             text(subtitle).size(16).color(c.on_surface_variant),
         ]

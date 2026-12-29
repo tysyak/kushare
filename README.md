@@ -42,7 +42,7 @@ Se adapta al tamaño de la ventana y usa todo su ancho. Si la ventana es ancha, 
 - **Fotos**: galería al instante (con caché), visor propio (abrir, copiar, guardar como, eliminar). Cuando el teléfono tiene una foto nueva, el escritorio avisa con su miniatura (*Ver*, *Copiar*, *Galería*).
 - **Notificaciones**: las notificaciones que hay en el teléfono, con acciones, respuesta y descartar.
 - **Portapapeles**: compartido con el teléfono, con historial opcional.
-- **Enviar**, **Dispositivos** (emparejar, notificaciones por dirección, filtro por app) y **Ajustes** (tema, idioma, funciones, actualizaciones, diagnóstico).
+- **Enviar**, **Dispositivos** (emparejar, notificaciones por dirección, filtro por app) y **Ajustes** (tema claro/oscuro/OLED, estilo Expressive, Linear, Adwaita o Fluent con su color de acento, idioma, funciones, actualizaciones, diagnóstico).
 
 `KUSHARE_GUI_SCREEN=messages kushare-gui` abre directamente una página (`phone`, `messages`, `calls`, `photos`, `notifications`, `clipboard`, `devices`, `settings`).
 
