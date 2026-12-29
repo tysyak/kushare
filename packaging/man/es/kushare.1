@@ -210,6 +210,19 @@ Escribe en el teléfono (en el campo con el foco) o pulsa una tecla especial
 \fITouchpad\fP de la app mueve el ratón y escribe en este PC: con \fB/dev/uinput\fP (regla udev del paquete)
 y el teclado virtual de Wayland, o la API RemoteDesktop de GNOME. Se puede apagar con el ajuste \fBremote\-input\fP.
 .TP
+.BI "remote\-forget " "TELÉFONO"
+Retira el permiso de un teléfono para controlar este PC. La primera vez que un teléfono usa el touchpad, el teclado o
+la segunda pantalla, el PC pregunta con una notificación: \fIPermitir\fP (hasta que se desconecte),
+\fIPermitir siempre\fP (se guarda en \fI~/.config/kushare/screen.toml\fP) o \fIRechazar\fP (no vuelve a preguntar en
+5 minutos). Desemparejar también lo retira.
+.TP
+.BI "phone\-files " "TELÉFONO" " \fR[\fPls \fR[\fP\fIRUTA\fP\fR] |\fP get \fIRUTA\fP... \fR|\fP put \fIDESTINO ARCHIVO\fP... \fR|\fP mkdir \fIRUTA\fP\fR]\fP"
+Explora los archivos del teléfono: listar, descargar a Descargas, subir a una carpeta y crear carpetas. Las rutas son
+relativas al almacenamiento interno (\fIDCIM/Camera\fP; vacío = la raíz). Hay que activarlo en la app
+(\fIAjustes \(-> Explorar archivos desde el PC\fP, que pide el permiso de Android «Acceso a todos los archivos»);
+viene apagado. Va cifrado por el enlace, por Wi-Fi si hay red común y si no por Bluetooth (lento). Sin acción, lista
+la raíz.
+.TP
 .BI "phone\-screen " "TELÉFONO" " \fR[\fP\-\-profile calidad|equilibrado|velocidad\fR]\fP"
 Abre una ventana con la pantalla del teléfono en vídeo H.264 (como scrcpy) y permite controlarlo con el ratón y
 el teclado (clic derecho = atrás). Solo por Wi-Fi; el teléfono pide permiso para grabar la pantalla cada vez.
@@ -217,8 +230,8 @@ Necesita GStreamer (\fBavdec_h264\fP u otro decodificador).
 .TP
 .BI "second\-screen " "TELÉFONO" " \fR[\fP\-\-mirror \fISALIDA\fP\fR] [\fP\-\-stop\fR]\fP"
 Usa el teléfono como segunda pantalla. En Hyprland y sway se crea un monitor virtual del tamaño del teléfono
-(se quita al cerrar); en GNOME, con Mutter (\fIRecordVirtual\fP); en KDE Plasma, con el portal (pregunta la primera
-vez); en niri y otros, el teléfono refleja una pantalla (\fB\-\-mirror\fP elige cuál). Los toques mueven el ratón
+(se quita al cerrar); en GNOME y KDE Plasma, un monitor virtual con el portal del escritorio (pregunta la
+primera vez y lo recuerda); en niri y otros, el teléfono refleja una pantalla (\fB\-\-mirror\fP elige cuál). Los toques mueven el ratón
 en esa pantalla. Solo por Wi-Fi; el vídeo se codifica con \fBx264enc\fP (cámbialo con \fBKUSHARE_H264_ENCODER\fP).
 .TP
 .B quit
@@ -383,6 +396,29 @@ canal (5 GHz si puede), sin tocar la Wi-Fi del PC; en
 .B auto
 se usa uno libre si lo hay.
 .TP
+.B hotspot clients
+Dispositivos conectados a la red: nombre (el de kushare si es un dispositivo
+emparejado, si no el que dio al pedir IP), IP, MAC, fabricante (o «MAC
+privada» si es aleatoria) y señal.
+.TP
+.BR "hotspot filter" " [" off " | " deny " | " allow ]
+Filtro por MAC; sin argumento muestra las listas.
+.B deny
+(lista negra): entran todos menos los bloqueados.
+.B allow
+(lista blanca): solo entran los permitidos; si está vacía se añaden los que
+estén conectados. Se aplica en caliente.
+.TP
+.BI "hotspot block " MAC "\fR [\fB\-\-name \fINOMBRE\fR]"
+Bloquea esa MAC: si está conectada sale al momento, y si no había filtro se
+activa la lista negra.
+.TP
+.BI "hotspot allow " MAC "\fR [\fB\-\-name \fINOMBRE\fR]"
+Añade esa MAC a la lista blanca.
+.TP
+.BI "hotspot unlist " MAC
+Quita esa MAC de las listas.
+.TP
 .BR "usb\-internet on " \fIDISPOSITIVO\fR " | " off " | " status
 Comparte el internet del PC por el cable USB (avanzado). El teléfono abre una
 VPN (la primera vez pide permiso) y manda su tráfico por
@@ -464,8 +500,8 @@ Historial del portapapeles y de QR.
 Plugins del PC activados o desactivados.
 .TP
 .I ~/.config/kushare/hotspot.toml
-Nombre y clave de la red de «Compartir internet» (solo legible por el
-usuario).
+Nombre y clave de la red de «Compartir internet» y su filtro por MAC (solo
+legible por el usuario).
 .TP
 .IR /usr/lib/kushare/kushare\-hotspot ", " /usr/share/polkit\-1/actions/org.kushare.hotspot.policy
 Ayudante root del punto de acceso (iw + hostapd) y su regla de polkit.

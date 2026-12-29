@@ -309,6 +309,18 @@ impl App {
                 self.setting("remote-input"),
                 |on| Message::SetSetting("remote-input".into(), on),
             ),
+            row![
+                text(t("gui.settings.remote_forget_detail"))
+                    .size(13)
+                    .color(c.on_surface_variant)
+                    .width(Length::Fill),
+                button(text(t("gui.settings.remote_forget")).size(14))
+                    .padding(Padding::from([7, 14]))
+                    .style(style::button(c, ButtonKind::Tonal))
+                    .on_press(Message::ForgetRemoteControl),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center),
             self.switch_row(
                 c,
                 t("gui.settings.phone_mpris"),

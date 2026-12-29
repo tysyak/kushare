@@ -209,6 +209,18 @@ Types on the phone (into the focused field) or presses a special key
 \fITouchpad\fP screen moves the mouse and types on this PC: through \fB/dev/uinput\fP (udev rule shipped in the package)
 and the Wayland virtual keyboard, or GNOME's RemoteDesktop API. Turn it off with the \fBremote\-input\fP setting.
 .TP
+.BI "remote\-forget " "PHONE"
+Revokes a phone's permission to control this PC. The first time a phone uses the touchpad, the keyboard or the
+second screen, the PC asks with a notification: \fIAllow\fP (until it disconnects), \fIAllow always\fP (saved in
+\fI~/.config/kushare/screen.toml\fP) or \fIDeny\fP (no new prompt for 5 minutes). Unpairing revokes it too.
+.TP
+.BI "phone\-files " "PHONE" " \fR[\fPls \fR[\fP\fIPATH\fP\fR] |\fP get \fIPATH\fP... \fR|\fP put \fIDEST FILE\fP... \fR|\fP mkdir \fIPATH\fP\fR]\fP"
+Browses the phone's files: list, download to Downloads, upload to a folder and create folders. Paths are relative
+to the internal storage (\fIDCIM/Camera\fP; empty = the root). It must be turned on in the app
+(\fISettings \(-> Browse files from the PC\fP, which asks for Android's "All files access" permission); it is off by
+default. It goes encrypted over the link, over Wi-Fi when there is a shared network and otherwise over Bluetooth
+(slow). With no action, lists the root.
+.TP
 .BI "phone\-screen " "PHONE" " \fR[\fP\-\-profile calidad|equilibrado|velocidad\fR]\fP"
 Opens a window with the phone screen as H.264 video (like scrcpy) and lets you control it with mouse and
 keyboard (right click = back). Wi-Fi only; the phone asks for screen-recording permission every time.
@@ -216,8 +228,8 @@ Needs GStreamer (\fBavdec_h264\fP or another decoder).
 .TP
 .BI "second\-screen " "PHONE" " \fR[\fP\-\-mirror \fIOUTPUT\fP\fR] [\fP\-\-stop\fR]\fP"
 Uses the phone as a second screen. On Hyprland and sway a virtual monitor the size of the phone is created
-(removed on close); on GNOME through Mutter (\fIRecordVirtual\fP); on KDE Plasma through the portal (asks the first
-time); on niri and others the phone mirrors a screen (\fB\-\-mirror\fP picks which). Touches move the pointer
+(removed on close); on GNOME and KDE Plasma a virtual monitor through the desktop portal (asks the first
+time and remembers it); on niri and others the phone mirrors a screen (\fB\-\-mirror\fP picks which). Touches move the pointer
 on that screen. Wi-Fi only; video is encoded with \fBx264enc\fP (override with \fBKUSHARE_H264_ENCODER\fP).
 .TP
 .B quit
@@ -381,6 +393,29 @@ channel (5 GHz when possible) without touching the PC's Wi-Fi; with
 .B auto
 a free one is used if there is one.
 .TP
+.B hotspot clients
+Devices connected to the network: name (the kushare one for a paired device,
+otherwise the one it gave when asking for an IP), IP, MAC, maker (or
+“private MAC” when it is random) and signal.
+.TP
+.BR "hotspot filter" " [" off " | " deny " | " allow ]
+MAC filter; without an argument it shows the lists.
+.B deny
+(blocklist): everyone except blocked devices can join.
+.B allow
+(allowlist): only allowed devices can join; when empty, the devices already
+connected are added. Applied live.
+.TP
+.BI "hotspot block " MAC "\fR [\fB\-\-name \fINAME\fR]"
+Blocks that MAC: if connected it is kicked right away, and if there was no
+filter the blocklist is turned on.
+.TP
+.BI "hotspot allow " MAC "\fR [\fB\-\-name \fINAME\fR]"
+Adds that MAC to the allowlist.
+.TP
+.BI "hotspot unlist " MAC
+Removes that MAC from the lists.
+.TP
 .BR "usb\-internet on " \fIDEVICE\fR " | " off " | " status
 Share the PC's internet over the USB cable (advanced). The phone opens a VPN
 (asking for permission the first time) and sends its traffic through
@@ -461,8 +496,8 @@ Clipboard and QR history.
 PC plugins turned on or off.
 .TP
 .I ~/.config/kushare/hotspot.toml
-Name and password of the "Share internet" network (readable only by the
-user).
+Name and password of the "Share internet" network and its MAC filter
+(readable only by the user).
 .TP
 .IR /usr/lib/kushare/kushare\-hotspot ", " /usr/share/polkit\-1/actions/org.kushare.hotspot.policy
 Root helper for the access point (iw + hostapd) and its polkit rule.

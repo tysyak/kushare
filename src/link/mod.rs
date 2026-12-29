@@ -24,6 +24,7 @@ pub mod proximity;
 pub mod qr;
 pub mod qr_text;
 pub mod remote_input;
+pub mod remote_permission;
 pub mod screen;
 pub mod second_screen;
 pub mod settings;
@@ -162,6 +163,8 @@ pub struct LinkHandle {
     pub phone_screen: Arc<phone_screen::PhoneScreen>,
     /// El teléfono como segunda pantalla.
     pub second_screen: Arc<second_screen::SecondScreen>,
+    /// Permiso de cada teléfono para controlar este PC.
+    pub remote_permission: Arc<remote_permission::RemotePermission>,
     /// Carpetas de otros PCs montadas con sshfs.
     pub mounts: Arc<mounts::Mounts>,
     receive_requests: mpsc::UnboundedSender<ReceiveRequest>,
@@ -645,6 +648,7 @@ pub async fn start(opts: LinkOptions) -> anyhow::Result<LinkHandle> {
     let phone_mpris = phone_mpris::PhoneMpris::start(manager.clone(), features.clone(), &events);
     let streams = streams::Streams::new(manager.clone());
     let remote_input = remote_input::RemoteInput::start(features.clipboard.clone());
+    let remote_permission = remote_permission::RemotePermission::new();
     let handle = LinkHandle {
         manager: manager.clone(),
         discovered: Arc::default(),
@@ -666,7 +670,8 @@ pub async fn start(opts: LinkOptions) -> anyhow::Result<LinkHandle> {
         streams: streams.clone(),
         remote_input,
         phone_screen: phone_screen::PhoneScreen::new(manager.clone()),
-        second_screen: second_screen::SecondScreen::new(manager.clone()),
+        second_screen: second_screen::SecondScreen::new(manager.clone(), remote_permission.clone()),
+        remote_permission,
         mounts: mounts::Mounts::new(streams),
         receive_requests,
     };
@@ -1345,6 +1350,12 @@ impl DesktopUi {
                     }
                 });
             }
+            // El resto necesita permiso (se pregunta la primera vez).
+            Some(F::KeyInput(_) | F::PointerInput(_))
+                if !self
+                    .handle
+                    .remote_permission
+                    .check(peer_id, &self.peer_name(peer_id)) => {}
             Some(F::KeyInput(k)) => self.handle.remote_input.send(remote_input::Command::Key(k)),
             // Absoluto = toques sobre la segunda pantalla.
             Some(F::PointerInput(p)) if p.absolute => {
@@ -1428,6 +1439,7 @@ impl DesktopUi {
                 self.handle.streams.peer_gone(device_id);
                 self.handle.phone_screen.peer_gone(device_id);
                 self.handle.second_screen.peer_gone(device_id);
+                self.handle.remote_permission.peer_gone(device_id);
                 self.proximity.on_disconnected(
                     device_id,
                     self.handle.features.settings.get().dynamic_lock,

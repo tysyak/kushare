@@ -1,8 +1,12 @@
-//! KDE Plasma (y cualquier escritorio cuyo portal lo admita): monitor
-//! virtual con el portal `org.freedesktop.portal.ScreenCast` (fuente de tipo
-//! VIRTUAL = 4) dentro de una sesión `RemoteDesktop` para el ratón. La
-//! primera vez el escritorio pregunta; el permiso se recuerda con el
+//! KDE Plasma y GNOME (y cualquier escritorio cuyo portal lo admita):
+//! monitor virtual con el portal `org.freedesktop.portal.ScreenCast` (fuente
+//! de tipo VIRTUAL = 4) dentro de una sesión `RemoteDesktop` para el ratón.
+//! La primera vez el escritorio pregunta; el permiso se recuerda con el
 //! `restore_token` (`~/.config/kushare/portal-token`).
+//!
+//! En GNOME 45+ es el único camino: Mutter solo deja usar sus APIs
+//! `org.gnome.Mutter.ScreenCast/RemoteDesktop` a gnome-remote-desktop y al
+//! portal (`MetaDbusAccessChecker`); a los demás no les contesta.
 
 use kushare_link::pb;
 use std::collections::HashMap;
@@ -14,6 +18,13 @@ const DEST: &str = "org.freedesktop.portal.Desktop";
 const PATH: &str = "/org/freedesktop/portal/desktop";
 const RD: &str = "org.freedesktop.portal.RemoteDesktop";
 const SC: &str = "org.freedesktop.portal.ScreenCast";
+
+const REFUSED: &str = "se rechazó compartir la pantalla en el PC";
+
+/// El usuario dijo que no en el diálogo (no probar otro camino).
+pub fn is_refusal(err: &anyhow::Error) -> bool {
+    err.to_string() == REFUSED
+}
 
 fn token_path() -> Option<std::path::PathBuf> {
     directories::ProjectDirs::from("", "", "kushare").map(|d| d.config_dir().join("portal-token"))
@@ -45,7 +56,14 @@ async fn call(
     let request =
         zbus::Proxy::new(conn, DEST, request_path, "org.freedesktop.portal.Request").await?;
     let mut responses = request.receive_signal("Response").await?;
-    let _: OwnedObjectPath = proxy.call(method, &args).await?;
+    // zbus no pone límite a las llamadas: si el portal no encuentra el
+    // backend del escritorio, la respuesta no llega nunca.
+    let _: OwnedObjectPath = tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        proxy.call(method, &args),
+    )
+    .await
+    .map_err(|_| anyhow::anyhow!("el portal del escritorio no contesta ({method})"))??;
     use futures_util::StreamExt;
     let msg = tokio::time::timeout(std::time::Duration::from_secs(120), responses.next())
         .await
@@ -54,7 +72,7 @@ async fn call(
     let (code, results): (u32, HashMap<String, OwnedValue>) = msg.body().deserialize()?;
     match code {
         0 => Ok(results),
-        1 => anyhow::bail!("se rechazó compartir la pantalla en el PC"),
+        1 => anyhow::bail!(REFUSED),
         _ => anyhow::bail!("el portal falló ({method})"),
     }
 }
@@ -102,7 +120,15 @@ impl VirtualMonitor {
                 .and_then(|v| v.downcast_ref::<String>().ok())
                 && let Some(path) = token_path()
             {
-                let _ = std::fs::write(path, token);
+                // La carpeta puede no existir aún (PC recién instalado): sin
+                // ella el permiso no se recordaba y el diálogo salía siempre.
+                let saved = path
+                    .parent()
+                    .map_or(Ok(()), std::fs::create_dir_all)
+                    .and_then(|()| std::fs::write(&path, token));
+                if let Err(err) = saved {
+                    tracing::warn!(%err, "no se pudo guardar el permiso del portal");
+                }
             }
             let streams: Vec<(u32, HashMap<String, OwnedValue>)> = r
                 .get("streams")
@@ -133,18 +159,23 @@ impl VirtualMonitor {
         self.fd.lock().expect("mutex envenenado").take()
     }
 
-    pub fn pointer(&self) -> impl FnMut(&pb::PointerInput) + Send + use<> {
+    /// Ratón absoluto. `size` = tamaño del monitor virtual si se conoce (en
+    /// GNOME lo fija la tubería); si no, se aproxima con 1920×1080.
+    pub fn pointer(
+        &self,
+        size: Option<(u32, u32)>,
+    ) -> impl FnMut(&pb::PointerInput) + Send + use<> {
         let (rt, rd, session, node) = (
             self.rt.clone(),
             self.rd.clone(),
             self.session.clone(),
             self.node,
         );
-        // El portal usa píxeles del monitor; se aproxima con 1920×1080 hasta
-        // conocer el tamaño real (lo da el vídeo).
+        // El portal usa píxeles del monitor.
+        let (w, h) = size.unwrap_or((1920, 1080));
         move |p: &pb::PointerInput| {
             let (rd, session) = (rd.clone(), session.clone());
-            let (x, y) = (p.x as f64 * 1920.0, p.y as f64 * 1080.0);
+            let (x, y) = (p.x as f64 * w as f64, p.y as f64 * h as f64);
             let (press, release, sx, sy) = (p.press, p.release, p.scroll_x, p.scroll_y);
             let r = rt.block_on(async move {
                 let o = || HashMap::<&str, Value>::new();

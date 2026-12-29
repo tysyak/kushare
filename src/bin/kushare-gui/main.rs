@@ -19,6 +19,7 @@ mod layout;
 mod notifs;
 mod panel;
 mod phone;
+mod phone_files;
 mod phone_screen;
 mod plugins;
 mod remote_screen;
@@ -177,6 +178,7 @@ enum Screen {
     Clipboard,
     Camera,
     Plugins,
+    Files,
     Folders,
     Send,
     Settings,
@@ -256,6 +258,7 @@ struct App {
     camera: camera::CameraState,
     plugins: plugins::PluginsState,
     folders: folders::FoldersState,
+    files: phone_files::FilesState,
     remote_screen: remote_screen::ScreenState,
     /// Teléfonos con la segunda pantalla abierta (pedida desde aquí).
     second_screen: std::collections::HashSet<String>,
@@ -373,6 +376,8 @@ enum Message {
     SecondScreen(String, bool),
     /// Bloquea la pantalla de un dispositivo (teléfono o PC).
     LockDevice(String),
+    /// Retira a todos los teléfonos el permiso para controlar este PC.
+    ForgetRemoteControl,
     /// Hacer sonar el teléfono para encontrarlo (`ring = false`: pararlo).
     FindPhone {
         peer: String,
@@ -421,6 +426,7 @@ enum Message {
     Camera(camera::Msg),
     Plugins(plugins::Msg),
     Folders(folders::Msg),
+    Files(phone_files::Msg),
     RemoteScreen(remote_screen::Msg),
     Hotspot(hotspot::Msg),
     Viewer(viewer::Msg),
@@ -466,6 +472,7 @@ impl App {
                 Ok("camera") => Screen::Camera,
                 Ok("plugins") => Screen::Plugins,
                 Ok("folders") => Screen::Folders,
+                Ok("files") => Screen::Files,
                 Ok("devices") => Screen::Devices,
                 Ok("settings") => Screen::Settings,
                 _ => Screen::Home,
@@ -489,6 +496,7 @@ impl App {
             camera: Default::default(),
             plugins: Default::default(),
             folders: Default::default(),
+            files: Default::default(),
             remote_screen: Default::default(),
             second_screen: Default::default(),
             hotspot: Default::default(),
@@ -874,6 +882,7 @@ impl App {
                     Screen::Camera => return Task::done(Message::Camera(camera::Msg::Load)),
                     Screen::Plugins => return Task::done(Message::Plugins(plugins::Msg::Load)),
                     Screen::Folders => return Task::done(Message::Folders(folders::Msg::Load)),
+                    Screen::Files => return Task::done(Message::Files(phone_files::Msg::Load)),
                     Screen::Phone => {
                         let mut tasks = vec![Task::done(Message::LoadLocalAudio)];
                         for p in self.phone_peers() {
@@ -1168,6 +1177,21 @@ impl App {
                     },
                 )
             }
+            Message::ForgetRemoteControl => {
+                let phones: Vec<String> = self
+                    .snapshot
+                    .peers
+                    .iter()
+                    .filter(|p| p.kind != "desktop")
+                    .map(|p| p.id.clone())
+                    .collect();
+                self.call(t("gui.settings.remote_forgotten"), move |d| async move {
+                    for id in phones {
+                        d.forget_remote_control(&id).await?;
+                    }
+                    Ok(())
+                })
+            }
             Message::LockDevice(peer) => self.call(t("gui.phone.locked"), move |d| async move {
                 d.lock_device(&peer).await
             }),
@@ -1349,6 +1373,7 @@ impl App {
             Message::Camera(m) => self.camera_update(m),
             Message::Plugins(m) => self.plugins_update(m),
             Message::Folders(m) => self.folders_update(m),
+            Message::Files(m) => self.files_update(m),
             Message::RemoteScreen(m) => self.screen_update(m),
             Message::Hotspot(m) => self.hotspot_update(m),
             Message::Viewer(m) => self.viewer_update(m),
@@ -1548,6 +1573,7 @@ impl App {
             Screen::Camera => self.camera_view(c),
             Screen::Plugins => self.plugins_view(c),
             Screen::Folders => self.folders_view(c),
+            Screen::Files => self.files_view(c),
             Screen::Send => self.send(c),
             Screen::Settings => self.settings(c),
         };
@@ -1649,6 +1675,7 @@ impl App {
             (Icon::Clipboard, t("gui.nav.clipboard"), Screen::Clipboard),
             (Icon::Camera, t("gui.nav.camera"), Screen::Camera),
             (Icon::Apps, t("gui.nav.plugins"), Screen::Plugins),
+            (Icon::Folder, t("gui.nav.files"), Screen::Files),
             (Icon::Folder, t("gui.nav.folders"), Screen::Folders),
             (Icon::Send, t("gui.nav.send"), Screen::Send),
             (Icon::Devices, t("gui.nav.devices"), Screen::Devices),

@@ -66,7 +66,10 @@
     "screen_cut": "Cortar",
     "screen_main": "Pantalla principal",
     "screen_output": "Pantalla {output}",
-    "phone_screen_needs_wifi": "la pantalla del teléfono solo va por Wi-Fi: el teléfono y el PC tienen que estar en la misma red"
+    "phone_screen_needs_wifi": "la pantalla del teléfono solo va por Wi-Fi: el teléfono y el PC tienen que estar en la misma red",
+    "remote_ask": "{name} quiere controlar este PC",
+    "remote_ask_detail": "Ratón, teclado y segunda pantalla desde el teléfono. «Permitir» vale hasta que se desconecte.",
+    "remote_denied": "Rechazado en el PC (o sin respuesta). Vuelve a intentarlo en unos minutos."
   },
   "gui": {
     "apps": {
@@ -128,6 +131,21 @@
       "waiting": "Esperando",
       "waiting_detail": "Se conectará solo cuando el teléfono esté cerca."
     },
+    "files": {
+      "subtitle": "Almacenamiento interno del teléfono",
+      "none_detail": "Empareja un teléfono para explorar sus archivos.",
+      "root": "Almacenamiento",
+      "download": "Descargar",
+      "download_selected": "Descargar a Descargas",
+      "upload": "Subir aquí",
+      "new_folder": "Nueva carpeta",
+      "folder_name": "Nombre de la carpeta",
+      "create": "Crear",
+      "selected": "{n} marcado(s)",
+      "empty": "Carpeta vacía",
+      "downloading": "Descargando {n} archivo(s): llegarán a Descargas",
+      "uploading": "Subiendo {n} archivo(s) al teléfono"
+    },
     "nav": {
       "devices": "Dispositivos",
       "home": "Inicio",
@@ -141,7 +159,8 @@
       "clipboard": "Portapapeles",
       "camera": "Cámara y micrófono",
       "plugins": "Plugins",
-      "folders": "Carpetas"
+      "folders": "Carpetas",
+      "files": "Archivos"
     },
     "pairing": {
       "hint": "Comprueba que el otro dispositivo muestra el mismo código",
@@ -256,7 +275,10 @@
       "bt_adapter": "Adaptador Bluetooth",
       "bt_adapter_detail": "El que usa kushare con el teléfono. Si cambias, vincula antes el teléfono por Bluetooth con el nuevo adaptador.",
       "remote_input": "Control desde el teléfono",
-      "remote_input_detail": "El teléfono puede mover el ratón, escribir y bloquear este PC (touchpad, teclado y segunda pantalla de la app)."
+      "remote_input_detail": "El teléfono puede mover el ratón, escribir y bloquear este PC (touchpad, teclado y segunda pantalla de la app).",
+      "remote_forget": "Volver a preguntar",
+      "remote_forget_detail": "La primera vez que un teléfono controla el PC se pregunta (Permitir, Permitir siempre o Rechazar). Esto retira los permisos dados.",
+      "remote_forgotten": "Los teléfonos tendrán que volver a pedir permiso"
     },
     "theme": {
       "dark": "Oscuro",
@@ -475,7 +497,33 @@
       "auto_antenna": "Cambiar de antena automáticamente",
       "auto_antenna_detail": "Si el canal de la Wi-Fi del PC no sirve, se pasa sola a otra antena de la misma red mientras la red esté encendida.",
       "switched": "La Wi-Fi del PC usa la antena del {antenna} mientras la red esté encendida; al apagarla vuelve a la de antes.",
-      "adapter": "Adaptador Wi-Fi"
+      "adapter": "Adaptador Wi-Fi",
+      "clients_title": "Conectados",
+      "no_clients": "Nadie conectado todavía.",
+      "private_mac": "MAC privada",
+      "unknown_vendor": "fabricante desconocido",
+      "no_ip": "sin IP aún",
+      "unnamed": "Dispositivo sin nombre",
+      "kushare_tag": "kushare",
+      "block": "Bloquear",
+      "unblock": "Desbloquear",
+      "allow": "Permitir",
+      "disallow": "Quitar permiso",
+      "filter_title": "Filtro por MAC",
+      "filter_off": "Sin filtro",
+      "filter_deny": "Lista negra",
+      "filter_allow": "Lista blanca",
+      "filter_off_detail": "Entra cualquiera que tenga la clave.",
+      "filter_deny_detail": "Entran todos menos los bloqueados. Bloquear a alguien conectado lo echa al momento.",
+      "filter_allow_detail": "Solo entran los de la lista. Al activarla se añaden los que ya están conectados.",
+      "filter_note": "Los teléfonos usan una MAC privada distinta en cada red, pero siempre la misma en esta: la lista sigue valiendo.",
+      "mac_placeholder": "MAC (aa:bb:cc:dd:ee:ff)",
+      "add": "Añadir",
+      "list_empty": "La lista está vacía.",
+      "blocked": "Bloqueado",
+      "allowed": "Permitido",
+      "unlisted": "Quitado de la lista",
+      "filter_set": "Filtro cambiado"
     },
     "adapter": {
       "auto": "Automático",
@@ -620,7 +668,7 @@
     "keys_qr": "s escanear · Enter abrir/copiar · c copiar · g guardar · x borrar",
     "mic": "Micrófono",
     "keys_dtmf": "En llamada: 0–9 * # mandan tonos",
-    "keys_hotspot": "i encender/apagar · N nombre · P clave · G clave aleatoria · E enviar al teléfono · A usar otra antena · u internet por USB",
+    "keys_hotspot": "i encender/apagar · N nombre · P clave · G clave aleatoria · E enviar al teléfono · A usar otra antena · u internet por USB · F filtro · B bloquear · K permitir · X quitar de la lista",
     "keys_plugins": "Enter activar/desactivar o pulsar el botón",
     "not_a_pc": "Elige un PC de la lista (los teléfonos van por la pestaña Enviar)",
     "send_to_pc": "archivo a un PC",
@@ -630,11 +678,17 @@
     "input_folder": "Carpeta a compartir",
     "input_sync": "Local, remota [traer] [espejo]",
     "keys_folders": "Enter montar/abrir/sincronizar · u desmontar · a/w compartir · n sincronizar · x quitar",
+    "keys_files": "Enter abrir/marcar · Retroceso subir · d descargar · u subir archivo · n carpeta nueva · r recargar",
     "screen_of_pc": "pantalla de un PC (una/todas)",
     "screen_next": "siguiente pantalla",
     "screen_profile": "Perfil de pantalla: {profile} (se usa al abrirla)",
     "profile": "perfil",
-    "keys_screens": "L: bloquear el teléfono · W: ver su pantalla (ventana) · Y: segunda pantalla (abrir/cerrar)"
+    "keys_screens": "L: bloquear el teléfono · W: ver su pantalla (ventana) · Y: segunda pantalla (abrir/cerrar)",
+    "hotspot_block": "Bloquear (número o MAC)",
+    "hotspot_allow": "Permitir (número o MAC)",
+    "hotspot_unlist": "Quitar de la lista (número o MAC)",
+    "hotspot_no_item": "No hay ese número en la lista",
+    "hotspot_offline": "no conectado"
   },
   "cli": {
     "screen_no_outputs": "El otro PC no tiene pantallas (¿sesión Wayland?)",
@@ -642,6 +696,9 @@
     "locked": "Pantalla de {device} bloqueada.",
     "type_nothing": "Indica un texto o una tecla (--key).",
     "phone_screen_opening": "Abriendo la pantalla de {device}… (acepta compartirla en el teléfono)",
-    "second_screen_asked": "{device} se abrirá como segunda pantalla (déjalo en horizontal)."
+    "second_screen_asked": "{device} se abrirá como segunda pantalla (déjalo en horizontal).",
+    "remote_forgotten": "{device} ya no puede controlar este PC sin preguntar.",
+    "phone_files_getting": "Descargando {count} archivo(s) del teléfono: llegarán a Descargas (con un aviso).",
+    "phone_files_putting": "Subiendo {count} archivo(s) al teléfono (con un aviso al terminar)."
   }
 }

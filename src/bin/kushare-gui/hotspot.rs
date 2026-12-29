@@ -1,11 +1,12 @@
 //! Tarjeta *Compartir internet* (Ajustes): el PC crea una red Wi-Fi para el
 //! teléfono. Se elige el nombre y la clave (o se genera una al azar); con la
 //! red encendida se muestra el QR para conectarse con la cámara y un botón
-//! para mandarla al teléfono por el enlace, sin escanear.
+//! para mandarla al teléfono por el enlace, sin escanear, la lista de
+//! dispositivos conectados y el filtro por MAC (lista negra o blanca).
 
 use super::*;
 use iced::widget::{column, pick_list, qr_code, text_input};
-use kushare_dbus::{AdaptersReply, HotspotRow, UsbNetRow};
+use kushare_dbus::{AdaptersReply, HotspotAclRow, HotspotClientRow, HotspotRow, UsbNetRow};
 
 /// Opción de un selector de adaptador (`id` vacío = automático).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,12 +75,17 @@ pub struct HotspotState {
     /// Adaptadores Wi-Fi (para la red) y Bluetooth (para el enlace).
     pub wifi_adapters: AdaptersReply,
     pub bt_adapters: AdaptersReply,
+    /// Dispositivos conectados y filtro por MAC.
+    pub clients: Vec<HotspotClientRow>,
+    pub acl: HotspotAclRow,
+    /// MAC que se está escribiendo para añadir a la lista.
+    pub new_mac: String,
 }
 
 #[derive(Debug, Clone)]
 pub enum Msg {
     Load,
-    Loaded(HotspotRow, String),
+    Loaded(HotspotRow, String, Vec<HotspotClientRow>, HotspotAclRow),
     Toggle(bool),
     Ssid(String),
     Password(String),
@@ -98,6 +104,14 @@ pub enum Msg {
     PickWifi(String),
     PickBt(String),
     Picked(Result<String, String>),
+    /// Modo del filtro: «off», «deny» o «allow».
+    SetFilter(&'static str),
+    Block(String),
+    Allow(String),
+    Unlist(String),
+    NewMac(String),
+    /// Añadir la MAC escrita a la lista del modo actual.
+    AddMac,
 }
 
 impl App {
@@ -186,7 +200,9 @@ impl App {
                     )
                 }
             }
-            Msg::Loaded(row, qr) => {
+            Msg::Loaded(row, qr, clients, acl) => {
+                s.clients = clients;
+                s.acl = acl;
                 let was_active = s.row.0;
                 if !s.dirty {
                     s.ssid = row.2.clone();
@@ -298,6 +314,35 @@ impl App {
                         Err(e) => Message::Hotspot(Msg::Saved(Err(e))),
                     },
                 )
+            }
+            Msg::SetFilter(mode) => self.call(t("gui.hotspot.filter_set"), move |d| async move {
+                d.hotspot_set_filter(mode).await
+            }),
+            Msg::Block(mac) => self.call(t("gui.hotspot.blocked"), move |d| async move {
+                d.hotspot_block(&mac, "").await
+            }),
+            Msg::Allow(mac) => self.call(t("gui.hotspot.allowed"), move |d| async move {
+                d.hotspot_allow(&mac, "").await
+            }),
+            Msg::Unlist(mac) => self.call(t("gui.hotspot.unlisted"), move |d| async move {
+                d.hotspot_unlist(&mac).await
+            }),
+            Msg::NewMac(v) => {
+                s.new_mac = v;
+                Task::none()
+            }
+            Msg::AddMac => {
+                let mac = std::mem::take(&mut s.new_mac);
+                let allow = s.acl.0 == "allow";
+                if allow {
+                    self.call(t("gui.hotspot.allowed"), move |d| async move {
+                        d.hotspot_allow(&mac, "").await
+                    })
+                } else {
+                    self.call(t("gui.hotspot.blocked"), move |d| async move {
+                        d.hotspot_block(&mac, "").await
+                    })
+                }
             }
             Msg::Send => {
                 let Some(peer) = phone else {
@@ -498,6 +543,7 @@ impl App {
                 .on_press_maybe(
                     (!self.phone_peers().is_empty()).then_some(Message::Hotspot(Msg::Send)),
                 );
+            col = col.push(self.hotspot_clients(c));
             col = col.push(
                 row![
                     qr,
@@ -515,7 +561,220 @@ impl App {
                 .align_y(Alignment::Center),
             );
         }
-        col.push(usb_col).into()
+        col.push(self.hotspot_filter(c)).push(usb_col).into()
+    }
+
+    /// Dispositivos conectados, con botones para bloquear o permitir.
+    fn hotspot_clients(&self, c: Colors) -> Element<'_, Message> {
+        let s = &self.hotspot;
+        let mode = s.acl.0.as_str();
+        let mut col =
+            column![text(t("gui.hotspot.clients_title")).size(14).font(SEMIBOLD)].spacing(6);
+        if s.clients.is_empty() {
+            col = col.push(
+                text(t("gui.hotspot.no_clients"))
+                    .size(13)
+                    .color(c.on_surface_variant),
+            );
+        }
+        for (mac, ip, name, vendor, random, signal, secs, list, is_kushare) in &s.clients {
+            let title = if name.is_empty() {
+                t("gui.hotspot.unnamed").to_string()
+            } else if *is_kushare {
+                format!("{name} · {}", t("gui.hotspot.kushare_tag"))
+            } else {
+                name.clone()
+            };
+            let maker = if *random {
+                t("gui.hotspot.private_mac").to_string()
+            } else if vendor.is_empty() {
+                t("gui.hotspot.unknown_vendor").to_string()
+            } else {
+                vendor.clone()
+            };
+            let mut detail = vec![
+                if ip.is_empty() {
+                    t("gui.hotspot.no_ip").to_string()
+                } else {
+                    ip.clone()
+                },
+                mac.clone(),
+                maker,
+            ];
+            if *signal != 0 {
+                detail.push(format!("{signal} dBm"));
+            }
+            detail.push(duration(*secs));
+            // En lista blanca: permitir/quitar; si no: bloquear.
+            let (label, msg, kind) = match (mode, list.as_str()) {
+                ("allow", "allow") => (
+                    t("gui.hotspot.disallow"),
+                    Msg::Unlist(mac.clone()),
+                    ButtonKind::Outlined,
+                ),
+                ("allow", _) => (
+                    t("gui.hotspot.allow"),
+                    Msg::Allow(mac.clone()),
+                    ButtonKind::Tonal,
+                ),
+                (_, "deny") => (
+                    t("gui.hotspot.unblock"),
+                    Msg::Unlist(mac.clone()),
+                    ButtonKind::Outlined,
+                ),
+                _ => (
+                    t("gui.hotspot.block"),
+                    Msg::Block(mac.clone()),
+                    ButtonKind::Outlined,
+                ),
+            };
+            let icon = if *is_kushare {
+                Icon::Phone
+            } else {
+                Icon::Devices
+            };
+            col = col.push(
+                container(
+                    row![
+                        icon.view(20.0, c.on_surface_variant),
+                        column![
+                            text(title).size(14).font(SEMIBOLD),
+                            text(detail.join(" · "))
+                                .size(12)
+                                .color(c.on_surface_variant),
+                        ]
+                        .spacing(2)
+                        .width(Length::Fill),
+                        button(text(label).size(13))
+                            .style(style::button(c, kind))
+                            .on_press(Message::Hotspot(msg)),
+                    ]
+                    .spacing(12)
+                    .align_y(Alignment::Center),
+                )
+                .padding(Padding::from([8, 12]))
+                .style(style::card(c.container_highest, c.on_surface, Shape::List)),
+            );
+        }
+        col.into()
+    }
+
+    /// Filtro por MAC: modo (segmentado) y la lista del modo elegido.
+    fn hotspot_filter(&self, c: Colors) -> Element<'_, Message> {
+        let s = &self.hotspot;
+        let (mode, deny, allow) = &s.acl;
+        let modes = [
+            ("off", "gui.hotspot.filter_off"),
+            ("deny", "gui.hotspot.filter_deny"),
+            ("allow", "gui.hotspot.filter_allow"),
+        ];
+        let mut seg = row![].spacing(2);
+        for (i, (id, label)) in modes.iter().enumerate() {
+            let selected = mode == id || (i == 0 && !matches!(mode.as_str(), "deny" | "allow"));
+            seg = seg.push(
+                button(text(t(label)).size(13).font(SEMIBOLD).color(if selected {
+                    c.on_primary
+                } else {
+                    c.on_surface
+                }))
+                .padding(Padding::from([7, 14]))
+                .style(style::button(
+                    c,
+                    ButtonKind::Segment {
+                        selected,
+                        first: i == 0,
+                        last: i == modes.len() - 1,
+                    },
+                ))
+                .on_press(Message::Hotspot(Msg::SetFilter(id))),
+            );
+        }
+        let detail = match mode.as_str() {
+            "deny" => t("gui.hotspot.filter_deny_detail"),
+            "allow" => t("gui.hotspot.filter_allow_detail"),
+            _ => t("gui.hotspot.filter_off_detail"),
+        };
+        let mut col = column![
+            row![
+                text(t("gui.hotspot.filter_title"))
+                    .size(14)
+                    .font(SEMIBOLD)
+                    .width(Length::Fill),
+                seg
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center),
+            text(detail).size(12).color(c.on_surface_variant),
+        ]
+        .spacing(6);
+        let list = match mode.as_str() {
+            "deny" => deny,
+            "allow" => allow,
+            _ => return col.into(),
+        };
+        if list.is_empty() {
+            col = col.push(
+                text(t("gui.hotspot.list_empty"))
+                    .size(13)
+                    .color(c.on_surface_variant),
+            );
+        }
+        for (mac, label) in list {
+            let name = if label.is_empty() {
+                mac.clone()
+            } else {
+                format!("{label} · {mac}")
+            };
+            col = col.push(
+                row![
+                    text(name).size(13).width(Length::Fill),
+                    button(Icon::Close.view(16.0, c.on_surface_variant))
+                        .style(style::button(c, ButtonKind::Text))
+                        .on_press(Message::Hotspot(Msg::Unlist(mac.clone()))),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            );
+        }
+        let valid = valid_mac(&s.new_mac);
+        col = col.push(
+            row![
+                text_input(t("gui.hotspot.mac_placeholder"), &s.new_mac)
+                    .on_input(|v| Message::Hotspot(Msg::NewMac(v)))
+                    .on_submit_maybe(valid.then_some(Message::Hotspot(Msg::AddMac)))
+                    .padding(8)
+                    .size(13)
+                    .width(Length::Fill),
+                button(labeled(Icon::Add, t("gui.hotspot.add"), c.on_surface))
+                    .style(style::button(c, ButtonKind::Tonal))
+                    .on_press_maybe(valid.then_some(Message::Hotspot(Msg::AddMac))),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        );
+        col.push(
+            text(t("gui.hotspot.filter_note"))
+                .size(12)
+                .color(c.on_surface_variant),
+        )
+        .into()
+    }
+}
+
+/// ¿Parece una MAC? (el daemon la valida de verdad).
+fn valid_mac(mac: &str) -> bool {
+    let hex: String = mac
+        .chars()
+        .filter(|c| !matches!(c, ':' | '-' | '.'))
+        .collect();
+    hex.len() == 12 && hex.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn duration(secs: u64) -> String {
+    match secs {
+        0..60 => format!("{secs} s"),
+        60..3600 => format!("{} min", secs / 60),
+        _ => format!("{} h {} min", secs / 3600, secs % 3600 / 60),
     }
 }
 
@@ -593,8 +852,10 @@ fn load(d: DaemonProxy<'static>) -> Task<Message> {
         async move {
             let row = d.hotspot_status().await.unwrap_or_default();
             let qr = d.hotspot_qr().await.unwrap_or_default();
-            (row, qr)
+            let clients = d.hotspot_clients().await.unwrap_or_default();
+            let acl = d.hotspot_acl().await.unwrap_or_default();
+            (row, qr, clients, acl)
         },
-        |(row, qr)| Message::Hotspot(Msg::Loaded(row, qr)),
+        |(row, qr, clients, acl)| Message::Hotspot(Msg::Loaded(row, qr, clients, acl)),
     )
 }

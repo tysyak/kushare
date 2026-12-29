@@ -94,6 +94,10 @@ pub type SmsRow = (String, String, String, i64, bool, bool, bool);
 /// local de la foto del contacto o "").
 pub type CallLogRow = (String, String, i64, u32, String, String);
 
+/// Entrada del explorador de archivos del teléfono: (nombre, es carpeta,
+/// tamaño en bytes, última modificación en ms desde 1970).
+pub type FsRow = (String, bool, u64, i64);
+
 /// Cámara del teléfono: (id, etiqueta legible, "back"|"front"|"external").
 pub type CameraRow = (String, String, String);
 
@@ -119,6 +123,18 @@ pub type HotspotRow = (
     String,
     String,
 );
+
+/// Dispositivo conectado a la red compartida: (MAC, IP, nombre — el de
+/// kushare si es un dispositivo emparejado, si no el que dio al DHCP; vacío
+/// si ninguno —, fabricante, MAC privada (aleatoria), señal en dBm (0 =
+/// desconocida), segundos conectado, lista en la que está «deny»/«allow»/"",
+/// es un dispositivo emparejado de kushare).
+pub type HotspotClientRow = (String, String, String, String, bool, i32, u64, String, bool);
+
+/// Filtro por MAC de la red compartida: (modo «off» | «deny» (lista negra:
+/// entran todos menos…) | «allow» (lista blanca: solo entran…), lista negra
+/// [(MAC, nombre)], lista blanca [(MAC, nombre)]).
+pub type HotspotAclRow = (String, Vec<(String, String)>, Vec<(String, String)>);
 
 /// Internet por cable USB: (activo, arrancando, bytes hacia el teléfono,
 /// bytes desde el teléfono, último error).
@@ -256,6 +272,8 @@ pub trait Daemon {
     fn second_screen(&self, peer: &str, output: &str) -> zbus::Result<()>;
     /// Cierra la segunda pantalla.
     fn second_screen_stop(&self, peer: &str) -> zbus::Result<()>;
+    /// Retira el permiso de un teléfono para controlar este PC.
+    fn forget_remote_control(&self, peer: &str) -> zbus::Result<()>;
     /// Bloquea la pantalla de un dispositivo vinculado (teléfono o PC).
     fn lock_device(&self, peer: &str) -> zbus::Result<()>;
     /// Escribe texto y/o pulsa una tecla en otro dispositivo.
@@ -316,6 +334,20 @@ pub trait Daemon {
     fn set_bt_adapter(&self, spec: &str) -> zbus::Result<String>;
     /// Texto del QR para conectarse (`WIFI:T:WPA;S:…;P:…;;`).
     fn hotspot_qr(&self) -> zbus::Result<String>;
+    /// Dispositivos conectados a la red compartida.
+    fn hotspot_clients(&self) -> zbus::Result<Vec<HotspotClientRow>>;
+    /// Filtro por MAC.
+    fn hotspot_acl(&self) -> zbus::Result<HotspotAclRow>;
+    /// Modo del filtro: «off», «deny» (lista negra) o «allow» (lista
+    /// blanca; si está vacía se añaden los conectados).
+    fn hotspot_set_filter(&self, mode: &str) -> zbus::Result<()>;
+    /// Bloquea una MAC (lista negra; activa la lista negra si no había
+    /// filtro). `label` vacío = el nombre del dispositivo si está conectado.
+    fn hotspot_block(&self, mac: &str, label: &str) -> zbus::Result<()>;
+    /// Añade una MAC a la lista blanca.
+    fn hotspot_allow(&self, mac: &str, label: &str) -> zbus::Result<()>;
+    /// Quita una MAC de las dos listas.
+    fn hotspot_unlist(&self, mac: &str) -> zbus::Result<()>;
     /// Manda la red al teléfono para que ofrezca conectarse.
     fn hotspot_send(&self, peer: &str) -> zbus::Result<()>;
     /// Comparte el internet del PC con el teléfono por el cable USB (VPN en
@@ -373,6 +405,15 @@ pub trait Daemon {
     ) -> zbus::Result<Vec<SmsRow>>;
     fn send_sms(&self, peer: &str, address: &str, body: &str) -> zbus::Result<()>;
     fn call_log(&self, peer: &str, limit: u32) -> zbus::Result<Vec<CallLogRow>>;
+    /// Explorador de archivos del teléfono (si el teléfono lo activó). Rutas
+    /// relativas a su almacenamiento interno, con `/`; "" = la raíz.
+    fn phone_files(&self, peer: &str, path: &str) -> zbus::Result<Vec<FsRow>>;
+    /// Descarga archivos del teléfono a Descargas (en segundo plano; avisa
+    /// con notificaciones al llegar o si falla).
+    fn phone_files_get(&self, peer: &str, paths: Vec<String>) -> zbus::Result<()>;
+    /// Sube archivos del PC a la carpeta `dest_dir` del teléfono.
+    fn phone_files_put(&self, peer: &str, paths: Vec<String>, dest_dir: &str) -> zbus::Result<()>;
+    fn phone_files_mkdir(&self, peer: &str, path: &str) -> zbus::Result<()>;
     fn contacts(&self, peer: &str, refresh: bool) -> zbus::Result<Vec<ContactRow>>;
     /// Llama desde el teléfono (las letras se convierten a su tecla).
     fn dial(&self, peer: &str, number: &str) -> zbus::Result<()>;

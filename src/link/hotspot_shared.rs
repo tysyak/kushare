@@ -30,14 +30,188 @@ pub struct HelperConfig {
     /// entero como punto de acceso: canal propio, sin interfaz virtual.
     #[serde(default)]
     pub dedicated: bool,
+    /// Filtro por MAC (lista negra o blanca).
+    #[serde(default)]
+    pub acl: Acl,
 }
 
 impl HelperConfig {
     pub fn validate(&self) -> Result<(), String> {
         validate_iface(&self.base_iface)?;
         validate_ssid(&self.ssid)?;
-        validate_password(&self.password)
+        validate_password(&self.password)?;
+        self.acl.validate()
     }
+}
+
+/// Qué hace el filtro por MAC.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AclMode {
+    /// Entra cualquiera con la clave.
+    #[default]
+    Off,
+    /// Lista negra: entran todos menos los de `deny`.
+    Deny,
+    /// Lista blanca: solo entran los de `allow`.
+    Allow,
+}
+
+impl AclMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Deny => "deny",
+            Self::Allow => "allow",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "off" | "none" | "ninguno" | "sin" => Some(Self::Off),
+            "deny" | "block" | "blacklist" | "negra" => Some(Self::Deny),
+            "allow" | "whitelist" | "blanca" => Some(Self::Allow),
+            _ => None,
+        }
+    }
+}
+
+/// Máximo de MACs por lista (el archivo de hostapd va entero en memoria).
+pub const MAX_ACL: usize = 256;
+
+/// Filtro por MAC que el daemon pasa al ayudante (al encender y con
+/// [`HelperCommand::SetAcl`] mientras la red está encendida).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Acl {
+    pub mode: AclMode,
+    #[serde(default)]
+    pub deny: Vec<String>,
+    #[serde(default)]
+    pub allow: Vec<String>,
+}
+
+impl Acl {
+    pub fn validate(&self) -> Result<(), String> {
+        for list in [&self.deny, &self.allow] {
+            if list.len() > MAX_ACL {
+                return Err(format!("como mucho {MAX_ACL} direcciones por lista"));
+            }
+            if let Some(bad) = list.iter().find(|m| normalize_mac(m).as_deref() != Some(m)) {
+                return Err(format!("MAC no válida: {bad:?}"));
+            }
+        }
+        Ok(())
+    }
+
+    /// MACs que hostapd debe rechazar (además de la del propio PC).
+    pub fn effective_deny(&self) -> &[String] {
+        if self.mode == AclMode::Deny {
+            &self.deny
+        } else {
+            &[]
+        }
+    }
+}
+
+/// Órdenes del daemon al ayudante, una línea JSON por stdin después de la
+/// configuración.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "cmd", rename_all = "snake_case")]
+pub enum HelperCommand {
+    /// Cambia el filtro por MAC sin apagar la red (si cambia entre lista
+    /// blanca y no, hostapd se reinicia y los clientes se reconectan).
+    SetAcl { acl: Acl },
+}
+
+/// `aa:bb:cc:dd:ee:ff` en minúsculas; acepta `-`, `.` o sin separadores.
+pub fn normalize_mac(mac: &str) -> Option<String> {
+    let hex: String = mac
+        .chars()
+        .filter(|c| !matches!(c, ':' | '-' | '.'))
+        .collect();
+    if hex.len() != 12 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let hex = hex.to_ascii_lowercase();
+    let parts: Vec<&str> = (0..6).map(|i| &hex[i * 2..i * 2 + 2]).collect();
+    Some(parts.join(":"))
+}
+
+/// MAC «privada» (aleatoria): bit de administración local en el primer
+/// byte. Los teléfonos la usan por red; el fabricante no se puede saber.
+pub fn is_random_mac(mac: &str) -> bool {
+    u8::from_str_radix(mac.get(..2).unwrap_or("00"), 16).is_ok_and(|b| b & 0x02 != 0)
+}
+
+/// Un dispositivo conectado a la red compartida (lo manda el ayudante con
+/// `stations <json>`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Station {
+    pub mac: String,
+    /// IP que le dio el DHCP (vacío si aún no tiene).
+    #[serde(default)]
+    pub ip: String,
+    /// Nombre que dio al pedir IP (vacío si no dio ninguno).
+    #[serde(default)]
+    pub hostname: String,
+    /// dBm (0 = desconocida).
+    #[serde(default)]
+    pub signal: i32,
+    #[serde(default)]
+    pub connected_secs: u64,
+}
+
+/// Lee `iw dev <ap> station dump`.
+pub fn parse_station_dump(output: &str) -> Vec<Station> {
+    let mut out: Vec<Station> = Vec::new();
+    for line in output.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("Station ") {
+            if let Some(mac) = rest.split_whitespace().next().and_then(normalize_mac) {
+                out.push(Station {
+                    mac,
+                    ..Station::default()
+                });
+            }
+        } else if let Some(last) = out.last_mut() {
+            let (key, value) = line.split_once(':').unwrap_or((line, ""));
+            let first = value.split_whitespace().next().unwrap_or("");
+            match key.trim() {
+                "signal" => last.signal = first.parse().unwrap_or(0),
+                "connected time" => last.connected_secs = first.parse().unwrap_or(0),
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// Concesiones del DHCP de NetworkManager (dnsmasq):
+/// `<caduca> <mac> <ip> <nombre|*> <id|*>` → (mac, ip, nombre).
+pub fn parse_leases(text: &str) -> Vec<(String, String, String)> {
+    text.lines()
+        .filter_map(|line| {
+            let mut it = line.split_whitespace();
+            let _expiry = it.next()?;
+            let mac = normalize_mac(it.next()?)?;
+            let ip = it.next()?.to_string();
+            let name = it.next().filter(|n| *n != "*").unwrap_or("");
+            // Solo caracteres de nombre de equipo (llega de la red).
+            let name: String = name
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+                .take(63)
+                .collect();
+            Some((mac, ip, name))
+        })
+        .collect()
+}
+
+/// Qué añadir y qué quitar para pasar de `old` a `new`.
+pub fn acl_diff(old: &[String], new: &[String]) -> (Vec<String>, Vec<String>) {
+    let add = new.iter().filter(|m| !old.contains(m)).cloned().collect();
+    let remove = old.iter().filter(|m| !new.contains(m)).cloned().collect();
+    (add, remove)
 }
 
 /// Nombre de red: 1–32 bytes, sin caracteres de control (irían tal cual al
@@ -294,6 +468,78 @@ pub fn random_password(len: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn macs_are_normalized() {
+        assert_eq!(
+            normalize_mac("AA-BB-CC-DD-EE-0F").as_deref(),
+            Some("aa:bb:cc:dd:ee:0f")
+        );
+        assert_eq!(
+            normalize_mac("aabb.ccdd.ee0f").as_deref(),
+            Some("aa:bb:cc:dd:ee:0f")
+        );
+        assert_eq!(normalize_mac("aa:bb:cc:dd:ee"), None);
+        assert_eq!(normalize_mac("aa:bb:cc:dd:ee:zz"), None);
+        assert!(is_random_mac("ae:5e:46:c3:c3:5e"));
+        assert!(!is_random_mac("f0:d5:bf:00:00:01"));
+    }
+
+    #[test]
+    fn station_dump_and_leases() {
+        let dump = "Station AE:5E:46:C3:C3:5E (on kshap0)\n\tinactive time:\t20 ms\n\
+                    \tsignal:  \t-53 [-55, -56] dBm\n\tconnected time:\t125 seconds\n\
+                    Station f0:d5:bf:00:00:01 (on kshap0)\n\tsignal:\t-70 dBm\n";
+        let st = parse_station_dump(dump);
+        assert_eq!(st.len(), 2);
+        assert_eq!(st[0].mac, "ae:5e:46:c3:c3:5e");
+        assert_eq!((st[0].signal, st[0].connected_secs), (-53, 125));
+        assert_eq!(st[1].signal, -70);
+        let leases = "1798500000 ae:5e:46:c3:c3:5e 10.42.100.23 Armor-28 01:ae\n\
+                      1798500000 f0:d5:bf:00:00:01 10.42.100.40 * *\n\
+                      1798500000 00:11:22:33:44:55 10.42.100.41 mal\x1bnombre *\n";
+        let l = parse_leases(leases);
+        assert_eq!(
+            l[0],
+            (
+                "ae:5e:46:c3:c3:5e".into(),
+                "10.42.100.23".into(),
+                "Armor-28".into()
+            )
+        );
+        assert_eq!(l[1].2, "");
+        assert_eq!(l[2].2, "malnombre");
+    }
+
+    #[test]
+    fn acl_diff_and_validation() {
+        let a = vec![
+            "aa:aa:aa:aa:aa:aa".to_string(),
+            "bb:bb:bb:bb:bb:bb".to_string(),
+        ];
+        let b = vec![
+            "bb:bb:bb:bb:bb:bb".to_string(),
+            "cc:cc:cc:cc:cc:cc".to_string(),
+        ];
+        assert_eq!(acl_diff(&a, &b), (vec![b[1].clone()], vec![a[0].clone()]));
+        let mut acl = Acl {
+            mode: AclMode::Deny,
+            deny: a.clone(),
+            allow: vec![],
+        };
+        assert!(acl.validate().is_ok());
+        assert_eq!(acl.effective_deny(), a.as_slice());
+        acl.mode = AclMode::Allow;
+        assert!(acl.effective_deny().is_empty());
+        acl.deny.push("AA:BB:CC:DD:EE:FF".into()); // sin normalizar
+        assert!(acl.validate().is_err());
+        let cmd = HelperCommand::SetAcl {
+            acl: Acl::default(),
+        };
+        let json = serde_json::to_string(&cmd).unwrap();
+        assert!(json.starts_with(r#"{"cmd":"set_acl""#), "{json}");
+        assert_eq!(serde_json::from_str::<HelperCommand>(&json).unwrap(), cmd);
+    }
 
     #[test]
     fn validation() {

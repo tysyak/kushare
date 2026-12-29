@@ -7,6 +7,7 @@
 
 mod app;
 mod folders;
+mod phone_files;
 #[path = "../../link/qr_text.rs"]
 mod qr_text;
 #[path = "../../link/screen_profiles.rs"]

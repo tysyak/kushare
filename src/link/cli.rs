@@ -104,6 +104,16 @@ pub enum LinkCommand {
     },
     /// Bloquea la pantalla de un dispositivo vinculado (teléfono o PC).
     Lock { device: String },
+    /// Retira el permiso de un teléfono para controlar este PC (también
+    /// «Permitir siempre»); la próxima vez se vuelve a preguntar.
+    RemoteForget { device: String },
+    /// Explora los archivos del teléfono (hay que activarlo en la app:
+    /// Ajustes → Explorar archivos desde el PC). Sin acción, lista la raíz.
+    PhoneFiles {
+        device: String,
+        #[command(subcommand)]
+        action: Option<PhoneFilesAction>,
+    },
     /// Ve y controla la pantalla del teléfono en una ventana (como scrcpy;
     /// solo por Wi-Fi).
     PhoneScreen {
@@ -330,6 +340,28 @@ pub enum WebcamAction {
 }
 
 #[derive(Subcommand, Debug)]
+pub enum PhoneFilesAction {
+    /// Lista una carpeta del teléfono (rutas relativas al almacenamiento interno).
+    Ls {
+        #[arg(default_value = "")]
+        path: String,
+    },
+    /// Descarga archivos del teléfono a Descargas.
+    Get {
+        #[arg(required = true)]
+        paths: Vec<String>,
+    },
+    /// Sube archivos a una carpeta del teléfono ("" o "/" = la raíz).
+    Put {
+        dest: String,
+        #[arg(required = true)]
+        files: Vec<std::path::PathBuf>,
+    },
+    /// Crea una carpeta en el teléfono.
+    Mkdir { path: String },
+}
+
+#[derive(Subcommand, Debug)]
 pub enum ShareAction {
     /// Comparte una carpeta (de solo lectura salvo con `--rw`).
     Add {
@@ -398,6 +430,29 @@ pub enum HotspotAction {
     /// la interfaz o parte del nombre (`usb`). Uno libre (p. ej. un dongle
     /// USB) lleva la red entera, sin depender de la Wi-Fi del PC.
     Adapter { adapter: Option<String> },
+    /// Dispositivos conectados: nombre, IP, MAC, fabricante y señal.
+    Clients,
+    /// Filtro por MAC (sin argumento muestra las listas): `off`, `deny`
+    /// (lista negra: entran todos menos los bloqueados) o `allow` (lista
+    /// blanca: solo entran los permitidos; si está vacía se añaden los
+    /// conectados).
+    Filter { mode: Option<String> },
+    /// Bloquea una MAC (la echa si está conectada y activa la lista negra si
+    /// no había filtro).
+    Block {
+        mac: String,
+        /// Nombre para recordarla (por defecto, el del dispositivo).
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Añade una MAC a la lista blanca.
+    Allow {
+        mac: String,
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Quita una MAC de las listas.
+    Unlist { mac: String },
 }
 
 #[derive(Subcommand, Debug)]
@@ -869,6 +924,57 @@ pub async fn run(command: LinkCommand) -> anyhow::Result<()> {
                     kushare_i18n::tf("cli.second_screen_asked", &[("device", &device)])
                 );
             }
+        }
+        LinkCommand::PhoneFiles { device, action } => {
+            match action.unwrap_or(PhoneFilesAction::Ls {
+                path: String::new(),
+            }) {
+                PhoneFilesAction::Ls { path } => {
+                    for (name, dir, size, modified) in daemon.phone_files(&device, &path).await? {
+                        if dir {
+                            println!("{}  {:>10}  {name}/", fmt_date(modified), "");
+                        } else {
+                            println!("{}  {:>10}  {name}", fmt_date(modified), human_bytes(size));
+                        }
+                    }
+                }
+                PhoneFilesAction::Get { paths } => {
+                    let n = paths.len();
+                    daemon.phone_files_get(&device, paths).await?;
+                    println!(
+                        "{}",
+                        kushare_i18n::tf("cli.phone_files_getting", &[("count", &n.to_string())])
+                    );
+                }
+                PhoneFilesAction::Put { dest, files } => {
+                    let paths = files
+                        .iter()
+                        .map(|p| {
+                            std::fs::canonicalize(p)
+                                .map(|p| p.to_string_lossy().into_owned())
+                                .map_err(|e| anyhow::anyhow!("{}: {e}", p.display()))
+                        })
+                        .collect::<anyhow::Result<Vec<_>>>()?;
+                    daemon.phone_files_put(&device, paths, &dest).await?;
+                    println!(
+                        "{}",
+                        kushare_i18n::tf(
+                            "cli.phone_files_putting",
+                            &[("count", &files.len().to_string())]
+                        )
+                    );
+                }
+                PhoneFilesAction::Mkdir { path } => {
+                    daemon.phone_files_mkdir(&device, &path).await?;
+                }
+            }
+        }
+        LinkCommand::RemoteForget { device } => {
+            daemon.forget_remote_control(&device).await?;
+            println!(
+                "{}",
+                kushare_i18n::tf("cli.remote_forgotten", &[("device", &device)])
+            );
         }
         LinkCommand::Lock { device } => {
             daemon.lock_device(&device).await?;
@@ -1462,8 +1568,109 @@ async fn hotspot(daemon: &DaemonProxy<'_>, action: HotspotAction) -> anyhow::Res
             let (chosen, rows) = daemon.wifi_adapters().await?;
             print_adapters("Adaptadores Wi-Fi", &chosen, &rows);
         }
+        HotspotAction::Clients => {
+            if !daemon.hotspot_status().await?.0 {
+                println!("La red está apagada.");
+            }
+            print_hotspot_clients(&daemon.hotspot_clients().await?);
+        }
+        HotspotAction::Filter { mode } => {
+            if let Some(mode) = mode {
+                daemon.hotspot_set_filter(&mode).await?;
+            }
+            print_hotspot_acl(&daemon.hotspot_acl().await?);
+        }
+        HotspotAction::Block { mac, name } => {
+            daemon
+                .hotspot_block(&mac, name.as_deref().unwrap_or(""))
+                .await?;
+            println!("Bloqueado: {mac}.");
+            print_hotspot_acl(&daemon.hotspot_acl().await?);
+        }
+        HotspotAction::Allow { mac, name } => {
+            daemon
+                .hotspot_allow(&mac, name.as_deref().unwrap_or(""))
+                .await?;
+            println!("Permitido: {mac}.");
+            print_hotspot_acl(&daemon.hotspot_acl().await?);
+        }
+        HotspotAction::Unlist { mac } => {
+            daemon.hotspot_unlist(&mac).await?;
+            println!("Quitado de las listas: {mac}.");
+            print_hotspot_acl(&daemon.hotspot_acl().await?);
+        }
     }
     Ok(())
+}
+
+/// Una línea por dispositivo conectado a la red compartida.
+fn print_hotspot_clients(rows: &[kushare_dbus::HotspotClientRow]) {
+    if rows.is_empty() {
+        println!("Nadie conectado.");
+        return;
+    }
+    for (mac, ip, name, vendor, random, signal, secs, list, is_kushare) in rows {
+        let name = match (name.is_empty(), *is_kushare) {
+            (true, _) => "(sin nombre)".to_string(),
+            (false, true) => format!("{name} (kushare)"),
+            (false, false) => name.clone(),
+        };
+        let maker = if *random {
+            "MAC privada".to_string()
+        } else if vendor.is_empty() {
+            "fabricante desconocido".to_string()
+        } else {
+            vendor.clone()
+        };
+        let ip = if ip.is_empty() { "sin IP aún" } else { ip };
+        let signal = if *signal == 0 {
+            String::new()
+        } else {
+            format!(" · {signal} dBm")
+        };
+        let list = match list.as_str() {
+            "deny" => " [bloqueado]",
+            "allow" => " [permitido]",
+            _ => "",
+        };
+        println!(
+            "  {name} · {ip} · {mac} ({maker}){signal} · {}{list}",
+            short_duration(*secs)
+        );
+    }
+}
+
+fn short_duration(secs: u64) -> String {
+    match secs {
+        0..60 => format!("{secs} s"),
+        60..3600 => format!("{} min", secs / 60),
+        _ => format!("{} h {} min", secs / 3600, secs % 3600 / 60),
+    }
+}
+
+fn print_hotspot_acl((mode, deny, allow): &kushare_dbus::HotspotAclRow) {
+    let state = match mode.as_str() {
+        "deny" => "lista negra (entran todos menos los bloqueados)",
+        "allow" => "lista blanca (solo entran los permitidos)",
+        _ => "sin filtro (entra cualquiera con la clave)",
+    };
+    println!("Filtro por MAC: {state}");
+    for (title, list) in [("Bloqueados", deny), ("Permitidos", allow)] {
+        if list.is_empty() {
+            continue;
+        }
+        println!("{title}:");
+        for (mac, label) in list {
+            if label.is_empty() {
+                println!("  {mac}");
+            } else {
+                println!("  {mac}  {label}");
+            }
+        }
+    }
+    if mode == "deny" && deny.is_empty() || mode == "allow" && allow.is_empty() {
+        println!("(la lista está vacía)");
+    }
 }
 
 /// Espera a que la red termine de encenderse (el daemon lo hace en segundo
@@ -1503,6 +1710,9 @@ async fn print_hotspot(daemon: &DaemonProxy<'_>, qr: bool) -> anyhow::Result<()>
     println!("Red «{ssid}» ({state})\nClave: {password}");
     if !error.is_empty() {
         println!("Último error: {error}");
+    }
+    if active && clients > 0 {
+        print_hotspot_clients(&daemon.hotspot_clients().await?);
     }
     if active && !switched.is_empty() {
         println!(

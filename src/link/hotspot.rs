@@ -20,9 +20,17 @@
 //!   AP va entero en él, en su propio canal, sin tocar la Wi-Fi del PC. Se
 //!   elige en `hotspot.toml` (`adapter` = MAC de fábrica de la radio;
 //!   vacío = automático: un adaptador libre si lo hay, si no la Wi-Fi del PC).
+//! - **Dispositivos conectados y filtro por MAC**: el ayudante manda la lista
+//!   (MAC, IP y nombre del DHCP, señal); aquí se añade el fabricante (base de
+//!   datos OUI de systemd, salvo MACs privadas). Lista negra (entran todos
+//!   menos…) o blanca (solo entran…), guardadas en `hotspot.toml` y
+//!   aplicadas en caliente: bloquear echa al momento.
 
-use super::hotspot_shared::{self as shared, BRIDGE, HELPER_PATH, HelperConfig};
+use super::hotspot_shared::{
+    self as shared, Acl, AclMode, BRIDGE, HELPER_PATH, HelperCommand, HelperConfig, Station,
+};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -64,6 +72,86 @@ struct Config {
     /// vacío = automático.
     #[serde(default)]
     adapter: String,
+    /// Filtro por MAC (va al final: en TOML las tablas van después).
+    #[serde(default)]
+    acl: AclConfig,
+}
+
+/// Una entrada de la lista negra o blanca: la MAC y cómo se llamaba el
+/// dispositivo cuando se añadió (para reconocerlo sin estar conectado).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AclEntry {
+    pub mac: String,
+    #[serde(default)]
+    pub label: String,
+}
+
+/// Filtro por MAC guardado.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AclConfig {
+    #[serde(default)]
+    pub mode: AclMode,
+    #[serde(default)]
+    pub deny: Vec<AclEntry>,
+    #[serde(default)]
+    pub allow: Vec<AclEntry>,
+}
+
+impl AclConfig {
+    fn to_helper(&self) -> Acl {
+        let macs = |l: &[AclEntry]| l.iter().map(|e| e.mac.clone()).collect();
+        Acl {
+            mode: self.mode,
+            deny: macs(&self.deny),
+            allow: macs(&self.allow),
+        }
+    }
+
+    /// Solo MACs válidas y sin repetir (el archivo se puede editar a mano).
+    fn cleaned(mut self) -> Self {
+        for list in [&mut self.deny, &mut self.allow] {
+            let mut seen = Vec::new();
+            list.retain_mut(|e| match shared::normalize_mac(&e.mac) {
+                Some(mac) if !seen.contains(&mac) => {
+                    seen.push(mac.clone());
+                    e.mac = mac;
+                    true
+                }
+                _ => false,
+            });
+            list.truncate(shared::MAX_ACL);
+        }
+        self
+    }
+
+    /// ¿En qué lista está `mac`? («deny», «allow» o vacío).
+    pub fn list_of(&self, mac: &str) -> &'static str {
+        if self.deny.iter().any(|e| e.mac == mac) {
+            "deny"
+        } else if self.allow.iter().any(|e| e.mac == mac) {
+            "allow"
+        } else {
+            ""
+        }
+    }
+}
+
+/// Un dispositivo conectado a la red compartida, con lo que se sabe de él.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Client {
+    pub mac: String,
+    pub ip: String,
+    /// Nombre que dio al DHCP (vacío si ninguno).
+    pub hostname: String,
+    /// Fabricante según la MAC (vacío si es privada o no se conoce).
+    pub vendor: String,
+    /// MAC privada (aleatoria por red): el fabricante no se puede saber.
+    pub random: bool,
+    /// dBm (0 = desconocida).
+    pub signal: i32,
+    pub connected_secs: u64,
+    /// «deny», «allow» o vacío.
+    pub list: &'static str,
 }
 
 /// Un adaptador Wi-Fi del PC (una radio `phyN`).
@@ -111,6 +199,8 @@ pub struct Status {
     /// La Wi-Fi del PC está fijada en otra antena mientras la red esté
     /// encendida: «canal 1 · señal 57» (vacío si no).
     pub switched: String,
+    /// Dispositivos conectados (los manda el ayudante).
+    pub stations: Vec<Station>,
 }
 
 /// El canal no sirve pero hay otra antena: [`Hotspot::start`] se pasa a ella
@@ -147,6 +237,10 @@ pub struct Hotspot {
     adapter: Mutex<String>,
     /// Con qué adaptador está encendida la red (para el estado).
     active_label: Mutex<String>,
+    /// Filtro por MAC.
+    acl: Mutex<AclConfig>,
+    /// Fabricante por prefijo OUI (consultas a `systemd-hwdb`).
+    vendors: Mutex<HashMap<String, String>>,
 }
 
 impl Hotspot {
@@ -161,11 +255,13 @@ impl Hotspot {
             .and_then(|s| toml::from_str::<Config>(&s).ok())
             .filter(|c| shared::validate_ssid(&c.ssid).is_ok())
             .filter(|c| shared::validate_password(&c.password).is_ok());
-        let config = config.unwrap_or_else(|| Config {
+        let mut config = config.unwrap_or_else(|| Config {
             ssid: default_ssid.clone(),
             password: shared::random_password(12),
             adapter: String::new(),
+            acl: AclConfig::default(),
         });
+        config.acl = std::mem::take(&mut config.acl).cleaned();
         let this = Arc::new(Self {
             path,
             pin_path,
@@ -181,6 +277,8 @@ impl Hotspot {
             auto_antenna: std::sync::atomic::AtomicBool::new(true),
             adapter: Mutex::new(config.adapter.clone()),
             active_label: Mutex::default(),
+            acl: Mutex::new(config.acl.clone()),
+            vendors: Mutex::default(),
         });
         if let Err(err) = this.save(&config) {
             tracing::warn!(?err, "no se pudo guardar hotspot.toml");
@@ -227,6 +325,188 @@ impl Hotspot {
         }
     }
 
+    /// La configuración tal como está ahora (para guardarla).
+    fn snapshot(&self) -> Config {
+        let st = self.status();
+        Config {
+            ssid: st.ssid,
+            password: st.password,
+            adapter: self.adapter(),
+            acl: self.acl(),
+        }
+    }
+
+    /// Filtro por MAC guardado.
+    pub fn acl(&self) -> AclConfig {
+        self.acl.lock().expect("mutex envenenado").clone()
+    }
+
+    /// Dispositivos conectados ahora, con fabricante y lista.
+    pub fn clients(&self) -> Vec<Client> {
+        let stations = self.status().stations;
+        let acl = self.acl();
+        let vendors = self.vendors.lock().expect("mutex envenenado");
+        stations
+            .into_iter()
+            .map(|s| Client {
+                random: shared::is_random_mac(&s.mac),
+                vendor: vendors.get(&oui(&s.mac)).cloned().unwrap_or_default(),
+                list: acl.list_of(&s.mac),
+                mac: s.mac,
+                ip: s.ip,
+                hostname: s.hostname,
+                signal: s.signal,
+                connected_secs: s.connected_secs,
+            })
+            .collect()
+    }
+
+    /// Nombre con el que guardar a un dispositivo conectado en una lista.
+    fn label_for(&self, mac: &str) -> String {
+        self.clients()
+            .into_iter()
+            .find(|c| c.mac == mac)
+            .map(|c| {
+                if !c.hostname.is_empty() {
+                    c.hostname
+                } else {
+                    c.vendor
+                }
+            })
+            .unwrap_or_default()
+    }
+
+    /// Cambia el modo del filtro. Al pasar a lista blanca vacía se añaden los
+    /// que estén conectados (si no, la red echaría a todos).
+    pub async fn set_acl_mode(&self, mode: AclMode) -> anyhow::Result<()> {
+        let prefill: Vec<AclEntry> = self
+            .clients()
+            .into_iter()
+            .map(|c| AclEntry {
+                label: if c.hostname.is_empty() {
+                    c.vendor
+                } else {
+                    c.hostname
+                },
+                mac: c.mac,
+            })
+            .collect();
+        self.change_acl(|acl| {
+            if mode == AclMode::Allow && acl.allow.is_empty() {
+                acl.allow = prefill;
+            }
+            acl.mode = mode;
+        })
+        .await
+    }
+
+    /// Bloquea `mac` (lista negra; si no había filtro, se activa la lista
+    /// negra). Si estaba conectado, sale al momento.
+    pub async fn block(&self, mac: &str, label: &str) -> anyhow::Result<()> {
+        let mac =
+            shared::normalize_mac(mac).ok_or_else(|| anyhow::anyhow!("MAC no válida: {mac}"))?;
+        let label = self.best_label(&mac, label);
+        self.change_acl(|acl| {
+            acl.allow.retain(|e| e.mac != mac);
+            if !acl.deny.iter().any(|e| e.mac == mac) {
+                acl.deny.push(AclEntry { mac, label });
+            }
+            if acl.mode == AclMode::Off {
+                acl.mode = AclMode::Deny;
+            }
+        })
+        .await
+    }
+
+    /// Añade `mac` a la lista blanca (y la quita de la negra).
+    pub async fn allow(&self, mac: &str, label: &str) -> anyhow::Result<()> {
+        let mac =
+            shared::normalize_mac(mac).ok_or_else(|| anyhow::anyhow!("MAC no válida: {mac}"))?;
+        let label = self.best_label(&mac, label);
+        self.change_acl(|acl| {
+            acl.deny.retain(|e| e.mac != mac);
+            if !acl.allow.iter().any(|e| e.mac == mac) {
+                acl.allow.push(AclEntry { mac, label });
+            }
+        })
+        .await
+    }
+
+    /// Quita `mac` de las dos listas.
+    pub async fn unlist(&self, mac: &str) -> anyhow::Result<()> {
+        let mac =
+            shared::normalize_mac(mac).ok_or_else(|| anyhow::anyhow!("MAC no válida: {mac}"))?;
+        self.change_acl(|acl| {
+            acl.deny.retain(|e| e.mac != mac);
+            acl.allow.retain(|e| e.mac != mac);
+        })
+        .await
+    }
+
+    fn best_label(&self, mac: &str, label: &str) -> String {
+        let label: String = label
+            .trim()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(64)
+            .collect();
+        if label.is_empty() {
+            self.label_for(mac)
+        } else {
+            label
+        }
+    }
+
+    /// Aplica un cambio al filtro: lo guarda, se lo pasa al ayudante si la
+    /// red está encendida y avisa.
+    async fn change_acl(&self, f: impl FnOnce(&mut AclConfig)) -> anyhow::Result<()> {
+        let acl = {
+            let mut acl = self.acl.lock().expect("mutex envenenado");
+            let mut new = acl.clone();
+            f(&mut new);
+            anyhow::ensure!(
+                new.deny.len() <= shared::MAX_ACL && new.allow.len() <= shared::MAX_ACL,
+                "como mucho {} direcciones por lista",
+                shared::MAX_ACL
+            );
+            *acl = new.clone();
+            new
+        };
+        self.save(&self.snapshot())?;
+        let mut session = self.session.lock().await;
+        if let Some(stdin) = session.as_mut().and_then(|s| s.stdin.as_mut()) {
+            let mut line = serde_json::to_string(&HelperCommand::SetAcl {
+                acl: acl.to_helper(),
+            })?;
+            line.push('\n');
+            stdin.write_all(line.as_bytes()).await?;
+            stdin.flush().await?;
+        }
+        drop(session);
+        self.changed.send_modify(|n| *n = n.wrapping_add(1));
+        Ok(())
+    }
+
+    /// Busca el fabricante de las MACs nuevas (no privadas).
+    fn learn_vendors(&self, stations: &[Station]) {
+        let missing: Vec<String> = {
+            let vendors = self.vendors.lock().expect("mutex envenenado");
+            stations
+                .iter()
+                .filter(|s| !shared::is_random_mac(&s.mac))
+                .map(|s| oui(&s.mac))
+                .filter(|o| !vendors.contains_key(o))
+                .collect()
+        };
+        for prefix in missing {
+            let vendor = hwdb_vendor(&prefix).unwrap_or_default();
+            self.vendors
+                .lock()
+                .expect("mutex envenenado")
+                .insert(prefix, vendor);
+        }
+    }
+
     fn save(&self, config: &Config) -> anyhow::Result<()> {
         let text = toml::to_string(config)?;
         super::features::write_private(&self.path, text.as_bytes())?;
@@ -246,7 +526,7 @@ impl Hotspot {
         let config = Config {
             ssid: ssid.clone(),
             password: password.to_string(),
-            adapter: self.adapter(),
+            ..self.snapshot()
         };
         self.save(&config)?;
         self.update(|st| {
@@ -273,12 +553,7 @@ impl Hotspot {
         }
         let mac = chosen.as_ref().map(|a| a.mac.clone()).unwrap_or_default();
         *self.adapter.lock().expect("mutex envenenado") = mac.clone();
-        let st = self.status();
-        self.save(&Config {
-            ssid: st.ssid,
-            password: st.password,
-            adapter: mac,
-        })?;
+        self.save(&self.snapshot())?;
         self.changed.send_modify(|n| *n = n.wrapping_add(1));
         Ok(chosen)
     }
@@ -395,9 +670,16 @@ impl Hotspot {
     pub async fn switch_antenna_and_start(self: &Arc<Self>) -> anyhow::Result<()> {
         let result = async {
             let base = base_wifi().await?;
-            let plan = find_alternative(&base.name, base.channel)
-                .await?
-                .ok_or_else(|| anyhow::anyhow!("no hay otra antena de esta red en un canal válido"))?;
+            let plans = find_alternatives(&base.name, base.channel).await?;
+            anyhow::ensure!(
+                !plans.is_empty(),
+                "no hay otra antena de esta red en un canal válido"
+            );
+            let found: Vec<String> = plans
+                .iter()
+                .map(|p| format!("{} (canal {}, señal {})", p.bssid, p.channel, p.signal))
+                .collect();
+            tracing::info!(antenas = ?found, "antenas candidatas");
             let uuid = nmcli(&["-g", "GENERAL.CON-UUID", "device", "show", &base.name])
                 .await?
                 .trim()
@@ -408,24 +690,44 @@ impl Hotspot {
                     .await?
                     .trim(),
             );
+            // Si quedó una restauración pendiente de este mismo perfil, lo
+            // de antes es lo que guardaba ella, no la antena fijada ahora.
+            let previous = std::fs::read_to_string(&self.pin_path)
+                .ok()
+                .and_then(|t| toml::from_str::<Pinned>(&t).ok())
+                .filter(|p| p.connection == uuid)
+                .map_or(previous, |p| p.previous_bssid);
             let pinned = Pinned {
                 connection: uuid.clone(),
                 previous_bssid: previous,
             };
             super::features::write_private(&self.pin_path, toml::to_string(&pinned)?.as_bytes())?;
-            tracing::info!(bssid = %plan.bssid, channel = plan.channel, "fijando otra antena para compartir internet");
-            let label = format!("canal {} · señal {}", plan.channel, plan.signal);
-            self.update(|st| st.switched = label);
-            nmcli(&["connection", "modify", &uuid, "802-11-wireless.bssid", &plan.bssid]).await?;
-            nmcli(&["connection", "up", &uuid]).await?;
-            // Esperar a estar de verdad en el canal nuevo.
-            for _ in 0..40 {
-                if base_wifi().await.is_ok_and(|b| b.channel == Some(plan.channel)) {
-                    return Ok(());
+            // Puede haber otro equipo con el mismo nombre de red (un
+            // repetidor, un teléfono…) que no acepte la conexión: se prueban
+            // hasta tres antenas antes de rendirse.
+            let mut last_err = None;
+            for plan in plans.iter().take(3) {
+                tracing::info!(bssid = %plan.bssid, channel = plan.channel, "fijando otra antena para compartir internet");
+                let label = format!("canal {} · señal {}", plan.channel, plan.signal);
+                self.update(|st| st.switched = label);
+                match self.try_antenna(&uuid, plan).await {
+                    Ok(()) => return Ok(()),
+                    Err(err) => {
+                        tracing::warn!(bssid = %plan.bssid, %err, "esa antena no sirvió");
+                        last_err = Some(err);
+                    }
                 }
-                tokio::time::sleep(Duration::from_millis(500)).await;
             }
-            anyhow::bail!("la Wi-Fi del PC no se pasó al canal {}", plan.channel)
+            let tried = plans.len().min(3);
+            let err = last_err.expect("se probó al menos una antena");
+            tracing::info!(%err, "ninguna antena aceptó al PC");
+            Err(anyhow::anyhow!(
+                "{} de tu red no {} al PC (pasa en redes en malla o con «band steering», \
+                 que eligen ellas la antena de cada equipo). Cambia en el router el canal de 5 GHz \
+                 a 149–161, conecta el PC a otra red o usa un adaptador Wi-Fi USB",
+                if tried == 1 { "La otra antena".to_string() } else { format!("Las otras {tried} antenas") },
+                if tried == 1 { "aceptó" } else { "aceptaron" },
+            ))
         }
         .await;
         if let Err(err) = result {
@@ -438,6 +740,29 @@ impl Hotspot {
         }
         self.update(|st| st.alternative.clear());
         self.start().await
+    }
+
+    /// Fija la Wi-Fi del PC a esa antena y espera a estar en su canal.
+    async fn try_antenna(&self, uuid: &str, plan: &Antenna) -> anyhow::Result<()> {
+        nmcli(&[
+            "connection",
+            "modify",
+            uuid,
+            "802-11-wireless.bssid",
+            &plan.bssid,
+        ])
+        .await?;
+        nmcli(&["connection", "up", uuid]).await?;
+        for _ in 0..40 {
+            if base_wifi()
+                .await
+                .is_ok_and(|b| b.channel == Some(plan.channel))
+            {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        anyhow::bail!("la Wi-Fi del PC no se pasó al canal {}", plan.channel)
     }
 
     /// Deja el perfil de la Wi-Fi del PC como estaba (si se fijó una antena).
@@ -458,7 +783,11 @@ impl Hotspot {
         ])
         .await;
         if let Err(err) = &restored {
-            tracing::warn!(%err, "no se pudo restaurar la antena");
+            // Pasa al apagar el PC (polkit ya se está cerrando): se deja el
+            // archivo para restaurarla al arrancar otra vez el daemon. Si se
+            // borrara, el perfil quedaría fijado a esa antena para siempre.
+            tracing::warn!(%err, "no se pudo restaurar la antena; se reintentará al arrancar");
+            return;
         }
         let _ = nmcli(&["connection", "up", &pinned.connection]).await;
         let _ = std::fs::remove_file(&self.pin_path);
@@ -578,6 +907,7 @@ impl Hotspot {
             password: st.password,
             link_port: self.link_port.load(std::sync::atomic::Ordering::Relaxed),
             dedicated,
+            acl: self.acl().to_helper(),
         };
         config.validate().map_err(anyhow::Error::msg)?;
         let mut child = Command::new("pkexec")
@@ -629,6 +959,14 @@ impl Hotspot {
                 let n = rest.trim().parse().unwrap_or(0);
                 self.update(|st| st.clients = n);
             }
+            "stations" => {
+                let list: Vec<Station> = serde_json::from_str(rest).unwrap_or_default();
+                self.learn_vendors(&list);
+                self.update(|st| {
+                    st.clients = list.len() as u32;
+                    st.stations = list;
+                });
+            }
             "error" => {
                 self.update(|st| st.error = rest.to_string());
                 if ready.borrow().is_none() {
@@ -665,6 +1003,7 @@ impl Hotspot {
             st.active = false;
             st.starting = false;
             st.clients = 0;
+            st.stations.clear();
             st.band.clear();
             if let Some(reason) = reason {
                 st.error = reason;
@@ -690,6 +1029,27 @@ impl Hotspot {
         let _ = nmcli(&["connection", "delete", NM_CONNECTION]).await;
         self.unpin().await;
     }
+}
+
+/// Prefijo OUI de una MAC: `AABBCC`.
+fn oui(mac: &str) -> String {
+    mac.chars()
+        .filter(|c| *c != ':')
+        .take(6)
+        .collect::<String>()
+        .to_ascii_uppercase()
+}
+
+/// Fabricante de un prefijo OUI según la base de datos de systemd.
+fn hwdb_vendor(prefix: &str) -> Option<String> {
+    let out = std::process::Command::new("systemd-hwdb")
+        .args(["query", &format!("OUI:{prefix}")])
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .find_map(|l| l.strip_prefix("ID_OUI_FROM_DATABASE="))
+        .map(|v| v.trim().to_string())
 }
 
 async fn iw(args: &[&str]) -> anyhow::Result<String> {
@@ -825,42 +1185,78 @@ async fn base_wifi() -> anyhow::Result<shared::WifiIface> {
         .ok_or_else(|| anyhow::anyhow!("este PC no tiene Wi-Fi"))
 }
 
-/// Otra antena de la red a la que está conectado `iface` en un canal en el
-/// que la tarjeta sí puede emitir. Prefiere 5 GHz (más rápido) salvo que la
-/// de 2,4 GHz tenga bastante mejor señal.
+/// La mejor de [`find_alternatives`].
 async fn find_alternative(iface: &str, current: Option<u32>) -> anyhow::Result<Option<Antenna>> {
-    let list = nmcli(&[
-        "-t",
-        "-f",
-        "ACTIVE,SSID,BSSID,CHAN,SIGNAL",
-        "device",
-        "wifi",
-        "list",
-        "ifname",
-        iface,
-    ])
-    .await?;
+    Ok(find_alternatives(iface, current).await?.into_iter().next())
+}
+
+/// Otras antenas de la red a la que está conectado `iface` en canales en los
+/// que la tarjeta sí puede emitir, de mejor a peor (ver [`pick_alternatives`]).
+async fn find_alternatives(iface: &str, current: Option<u32>) -> anyhow::Result<Vec<Antenna>> {
+    // Cada escaneo ve solo parte de las antenas (en una red real, uno traía
+    // la del canal 153 y el siguiente las del 6): se juntan la lista guardada
+    // y dos escaneos nuevos.
+    let mut list = String::new();
+    for rescan in ["no", "yes", "yes"] {
+        let part = nmcli(&[
+            "-t",
+            "-f",
+            "ACTIVE,SSID,BSSID,CHAN,SIGNAL",
+            "device",
+            "wifi",
+            "list",
+            "ifname",
+            iface,
+            "--rescan",
+            rescan,
+        ])
+        .await;
+        match part {
+            Ok(text) => list.push_str(&text),
+            Err(err) if list.is_empty() && rescan == "yes" => return Err(err),
+            Err(err) => tracing::debug!(%err, "escaneo Wi-Fi fallido"),
+        }
+        if !list.ends_with('\n') && !list.is_empty() {
+            list.push('\n');
+        }
+    }
     let phy = phy_info(iface).await;
-    Ok(pick_alternative(&list, current, |c| {
+    Ok(pick_alternatives(&list, current, |c| {
         shared::channel_no_ir(&phy, c)
     }))
 }
 
-fn pick_alternative(
+/// Ordena las antenas de la misma red: primero las de 5 GHz (más rápidas, y
+/// muchos routers con «band steering» ignoran en 2,4 GHz a quien puede ir por
+/// 5), luego las del mismo router que la actual (comparten los bytes
+/// centrales de la MAC; otro equipo con el mismo nombre de red puede no
+/// aceptar la conexión) y luego por señal.
+fn pick_alternatives(
     nmcli_list: &str,
     current: Option<u32>,
     no_ir: impl Fn(u32) -> bool,
-) -> Option<Antenna> {
+) -> Vec<Antenna> {
     let rows: Vec<Vec<String>> = nmcli_list.lines().map(split_terse).collect();
-    let ssid = rows
-        .iter()
-        .find(|r| r.first().is_some_and(|a| a == "yes"))?
-        .get(1)?
-        .clone();
+    let Some(active) = rows.iter().find(|r| r.first().is_some_and(|a| a == "yes")) else {
+        return Vec::new();
+    };
+    let (Some(ssid), Some(active_bssid)) = (active.get(1).cloned(), active.get(2).cloned()) else {
+        return Vec::new();
+    };
     if ssid.is_empty() {
-        return None;
+        return Vec::new();
     }
-    rows.iter()
+    let router = |bssid: &str| -> Vec<String> {
+        bssid
+            .split(':')
+            .skip(1)
+            .take(2)
+            .map(str::to_ascii_lowercase)
+            .collect()
+    };
+    let same_router = router(&active_bssid);
+    let mut list: Vec<Antenna> = rows
+        .iter()
         .filter(|r| r.len() >= 5 && r[1] == ssid)
         .filter_map(|r| {
             Some(Antenna {
@@ -870,7 +1266,14 @@ fn pick_alternative(
             })
         })
         .filter(|a| Some(a.channel) != current && !no_ir(a.channel) && a.signal >= MIN_SIGNAL)
-        .max_by_key(|a| a.signal + if a.channel > 14 { 10 } else { 0 })
+        .collect();
+    // Varias listas juntas: cada antena una vez, con su mejor señal.
+    list.sort_by(|a, b| a.bssid.cmp(&b.bssid).then(b.signal.cmp(&a.signal)));
+    list.dedup_by(|a, b| a.bssid.eq_ignore_ascii_case(&b.bssid));
+    list.sort_by_key(|a| {
+        std::cmp::Reverse((a.channel > 14, router(&a.bssid) == same_router, a.signal))
+    });
+    list
 }
 
 /// Campos de una línea de `nmcli -t` (`:` separa; `\:` y `\\` escapan).
@@ -947,11 +1350,33 @@ mod tests {
                     no:.\\:PC Puma FI\\:.:AA\\:46\\:8D\\:2A\\:F8\\:25:157:44\n";
         // 36 y 136 no sirven (36 «no IR», 136 DFS): queda 157 (5 GHz) frente a 11.
         let no_ir = |c: u32| (36..=48).contains(&c) || (52..=144).contains(&c);
-        let alt = pick_alternative(list, Some(36), no_ir).unwrap();
-        assert_eq!(alt.bssid, "AA:46:8D:2A:F8:25");
-        assert_eq!(alt.channel, 157);
-        assert!(pick_alternative(list, Some(36), |_| true).is_none());
+        let alt = pick_alternatives(list, Some(36), no_ir);
+        assert_eq!(alt[0].bssid, "AA:46:8D:2A:F8:25");
+        assert_eq!(alt[0].channel, 157);
+        assert!(pick_alternatives(list, Some(36), |_| true).is_empty());
         assert_eq!(unescape_terse("AA\\:46"), "AA:46");
+    }
+
+    #[test]
+    fn prefers_antennas_of_the_same_router() {
+        // Caso real: «area64» en el 44 («no IR»); en el 6 hay otro equipo con
+        // el mismo nombre y más señal en ese momento, y la antena del router.
+        let list = "yes:area64:5A\\:04\\:4F\\:89\\:98\\:FB:44:72\n\
+                    no:area64:7A\\:8C\\:B5\\:21\\:BE\\:7A:6:96\n\
+                    no:area64:5A\\:04\\:4F\\:29\\:98\\:FA:6:90\n\
+                    no:area64:CC\\:75\\:E2\\:E0\\:00\\:CC:153:60\n";
+        let alt = pick_alternatives(list, Some(44), |c| (36..=48).contains(&c));
+        assert_eq!(alt.len(), 3);
+        // Dos escaneos juntos: sin repetidos.
+        let twice = format!("{list}{list}");
+        assert_eq!(
+            pick_alternatives(&twice, Some(44), |c| (36..=48).contains(&c)).len(),
+            3
+        );
+        // En 2,4 GHz el router lo ignoraba (band steering): 5 GHz primero.
+        assert_eq!(alt[0].bssid, "CC:75:E2:E0:00:CC");
+        assert_eq!(alt[1].bssid, "5A:04:4F:29:98:FA");
+        assert_eq!(alt[2].bssid, "7A:8C:B5:21:BE:7A");
     }
 
     #[test]

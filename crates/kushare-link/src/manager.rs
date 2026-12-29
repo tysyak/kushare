@@ -1871,6 +1871,51 @@ impl LinkManager {
             .collect()
     }
 
+    /// Enlaza con `peer_id` por un transporte recién marcado, comprobando que
+    /// contesta él: si la IP guardada la tiene ahora otro dispositivo (DHCP
+    /// la reasignó), se olvida en vez de repetir el handshake con ese otro en
+    /// cada reintento (le costaba batería al teléfono).
+    async fn reconnect_to(
+        &self,
+        peer_id: &str,
+        stream: Box<dyn LinkStream>,
+        transport: Transport,
+    ) -> anyhow::Result<String> {
+        let est = self
+            .establish(
+                stream,
+                &transport,
+                Role::Initiator,
+                ConnectIntent::Reconnect,
+            )
+            .await?;
+        if est.peer_id != peer_id {
+            let found = est.peer_id.clone();
+            drop(est);
+            if let Transport::Tcp(addr) = &transport {
+                self.forget_tcp_addr(peer_id, *addr);
+            }
+            anyhow::bail!("en la dirección de {peer_id} contestó otro dispositivo ({found})");
+        }
+        self.start_link(est, transport)?;
+        Ok(peer_id.to_string())
+    }
+
+    /// Olvida `addr` como dirección de `peer_id` (si sigue siendo la guardada).
+    fn forget_tcp_addr(&self, peer_id: &str, addr: SocketAddr) {
+        let mut store = self.inner.store.lock().expect("mutex envenenado");
+        let Some(rec) = store.get_mut(peer_id) else {
+            return;
+        };
+        if rec.last_tcp_addr.as_deref() == Some(addr.to_string().as_str()) {
+            tracing::info!(%peer_id, %addr, "esa dirección ya es de otro dispositivo: se olvida");
+            rec.last_tcp_addr = None;
+            if let Err(err) = store.save() {
+                tracing::warn!(?err, "no se pudo guardar peers.toml");
+            }
+        }
+    }
+
     /// `peer_id` se anuncia por mDNS en `addr`: se recuerda y, si no está
     /// conectado, se despierta al bucle de reconexión.
     pub fn note_sighting(&self, peer_id: &str, addr: SocketAddr) {
@@ -1920,10 +1965,7 @@ impl LinkManager {
                 }
                 let peer_id = peer.device_id.clone();
                 let result = match dialer.dial(peer.clone()).await {
-                    Ok((stream, transport)) => {
-                        self.connect(stream, transport, ConnectIntent::Reconnect)
-                            .await
-                    }
+                    Ok((stream, transport)) => self.reconnect_to(&peer_id, stream, transport).await,
                     Err(err) => Err(err),
                 };
                 match result {
@@ -2007,8 +2049,12 @@ fn now_ms() -> u64 {
         .unwrap_or_default()
 }
 
-/// ¿Va por el enlace de datos (modo híbrido)? Las respuestas grandes: fotos,
-/// listas de SMS/contactos/llamadas/avisos y el fondo de pantalla.
+/// ¿Va por el enlace de datos (modo híbrido)? Las respuestas grandes (fotos,
+/// listas de SMS/contactos/llamadas/avisos, fondo de pantalla, vídeo…) y lo
+/// que acompaña a un flujo de vídeo y necesita poco retardo: las
+/// confirmaciones de fotogramas (por Bluetooth, unos 100 ms de ida y vuelta
+/// limitaban el vídeo a unos 30 fps) y el ratón/toques sobre ese vídeo. Si no
+/// hay enlace de datos abierto, todo va por el de control.
 pub fn is_heavy(feature: &pb::Feature) -> bool {
     use pb::feature::Kind as F;
     matches!(
@@ -2026,7 +2072,12 @@ pub fn is_heavy(feature: &pb::Feature) -> bool {
                 | F::WebcamFrame(_)
                 | F::MicAudio(_)
                 | F::FileChunk(_)
+                | F::FsList(_)
                 | F::ScreenVideo(_)
+                | F::ScreenVideoAck(_)
+                | F::WebcamAck(_)
+                | F::PointerInput(_)
+                | F::TouchInput(_)
         )
     )
 }
@@ -2093,7 +2144,10 @@ mod tests {
         assert!(is_heavy(&f(F::ContactPhotos(Default::default()))));
         assert!(!is_heavy(&f(F::ContactPhotosRequest(Default::default()))));
         assert!(is_heavy(&f(F::WebcamFrame(Default::default()))));
-        assert!(!is_heavy(&f(F::WebcamAck(Default::default()))));
+        assert!(is_heavy(&f(F::WebcamAck(Default::default()))));
+        assert!(is_heavy(&f(F::ScreenVideoAck(Default::default()))));
+        // El teclado no: su orden importa y no puede cambiar de enlace a medias.
+        assert!(!is_heavy(&f(F::KeyInput(Default::default()))));
         assert!(is_heavy(&f(F::MicAudio(Default::default()))));
         assert!(!is_heavy(&f(F::MicStart(Default::default()))));
         assert!(!is_heavy(&f(F::Dtmf(Default::default()))));

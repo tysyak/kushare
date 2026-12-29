@@ -1,4 +1,8 @@
-//! GNOME: monitor virtual con `org.gnome.Mutter.ScreenCast.RecordVirtual`
+//! GNOME sin portal (respaldo; ver `portal.rs`): en GNOME 45+ Mutter no
+//! contesta a estas llamadas salvo en modo inseguro, así que cada paso
+//! tiene un límite de tiempo.
+//!
+//! Monitor virtual con `org.gnome.Mutter.ScreenCast.RecordVirtual`
 //! (lo mismo que usa gnome-remote-desktop para «extender»), enlazado a una
 //! sesión `org.gnome.Mutter.RemoteDesktop` para mover el ratón en él. Sin
 //! diálogos: son APIs de la sesión del usuario.
@@ -30,7 +34,7 @@ impl VirtualMonitor {
                 .enable_all()
                 .build()?,
         );
-        let (rd_session, stream_path, node) = rt.block_on(async {
+        let setup = async {
             let conn = zbus::Connection::session().await?;
             let rd = zbus::Proxy::new(&conn, RD, "/org/gnome/Mutter/RemoteDesktop", RD).await?;
             let rd_path: OwnedObjectPath = rd
@@ -64,6 +68,16 @@ impl VirtualMonitor {
                 .ok_or_else(|| anyhow::anyhow!("Mutter cerró la sesión"))?;
             let (node,): (u32,) = msg.body().deserialize()?;
             anyhow::Ok((rd_session, stream_path, node))
+        };
+        let (rd_session, stream_path, node) = rt.block_on(async {
+            tokio::time::timeout(std::time::Duration::from_secs(5), setup)
+                .await
+                .map_err(|_| {
+                    anyhow::anyhow!(
+                        "Mutter no contestó (GNOME solo deja crear monitores virtuales por el \
+                         portal: comprueba que xdg-desktop-portal-gnome está instalado)"
+                    )
+                })?
         })?;
         tracing::info!(node, w, h, "GNOME: monitor virtual");
         Ok(Self {

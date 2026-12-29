@@ -241,6 +241,12 @@ message Feature {
     ScreenVideo screen_video = 70;
     ScreenVideoAck screen_video_ack = 71;
     ScreenVideoState screen_video_state = 72;
+    // Explorar los archivos del teléfono desde el PC (lo activa el teléfono).
+    FsListRequest fs_list_request = 73;
+    FsList fs_list = 74;
+    FsGet fs_get = 75;
+    FsMkdir fs_mkdir = 76;
+    FsResult fs_result = 77;
   }
 }
 
@@ -827,6 +833,10 @@ message FileChunk {
   // Posición en el lote (1..=count), para el aviso «3 archivos de …».
   uint32 index = 8;
   uint32 count = 9;
+  // Subida desde el explorador de archivos del teléfono: carpeta de destino
+  // relativa a la raíz que comparte el teléfono. Vacío = Descargas (como
+  // siempre); el PC lo ignora.
+  string dest_dir = 10;
 }
 
 // El emisor cancela un envío a medias (el receptor borra el `.part`).
@@ -842,6 +852,49 @@ message FileDone {
   string error = 3;
   // Nombre final con el que se guardó (puede llevar « (1)»).
   string saved_as = 4;
+}
+
+// Explorador de archivos del teléfono. Desactivado por defecto: el usuario
+// lo activa en la app (y Android exige el permiso «Acceso a todos los
+// archivos»). Las rutas son relativas a la raíz que comparte el teléfono
+// (el almacenamiento interno), con `/` y sin `..`; "" = la raíz.
+message FsListRequest {
+  uint64 request_id = 1;
+  string path = 2;
+}
+
+message FsEntry {
+  string name = 1;
+  bool dir = 2;
+  uint64 size = 3;
+  // Última modificación, ms desde 1970.
+  int64 modified_ms = 4;
+}
+
+message FsList {
+  uint64 request_id = 1;
+  string path = 2;
+  repeated FsEntry entries = 3;
+  // "disabled" si el teléfono no comparte sus archivos.
+  string error = 4;
+}
+
+// Pide archivos: el teléfono los manda con `FileChunk` (llegan a Descargas
+// del PC) y al terminar contesta con `FsResult`.
+message FsGet {
+  uint64 request_id = 1;
+  repeated string paths = 2;
+}
+
+message FsMkdir {
+  uint64 request_id = 1;
+  string path = 2;
+}
+
+message FsResult {
+  uint64 request_id = 1;
+  bool ok = 2;
+  string error = 3;
 }
 
 // Canal de bytes por el enlace (entre PCs), para explorar/montar (SFTP) y

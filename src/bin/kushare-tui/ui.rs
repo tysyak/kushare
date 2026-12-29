@@ -109,7 +109,7 @@ fn draw_tabs(frame: &mut Frame, area: Rect, app: &App) {
         .enumerate()
         .map(|(i, tab)| match tab {
             // Sin número: se llega con Tab/flechas.
-            Tab::Plugins | Tab::Folders => Line::from(tab.label()),
+            Tab::Plugins | Tab::Folders | Tab::Files => Line::from(tab.label()),
             _ => Line::from(format!("{} {}", (i + 1) % 10, tab.label())),
         })
         .collect();
@@ -353,6 +353,7 @@ fn draw_page(frame: &mut Frame, area: Rect, app: &App) {
         Tab::Qr => draw_qr(frame, area, app),
         Tab::Plugins => draw_plugins(frame, area, app),
         Tab::Folders => crate::folders::draw(frame, area, app),
+        Tab::Files => crate::phone_files::draw(frame, area, app),
     }
 }
 
@@ -625,10 +626,13 @@ fn draw_clipboard(frame: &mut Frame, area: Rect, app: &App) {
 
 fn draw_devices(frame: &mut Frame, area: Rect, app: &App) {
     // Arriba los dispositivos; abajo «Compartir internet» (más alto con el QR).
+    // Una línea por dispositivo/entrada de la lista, más la del filtro.
+    let extra = app.hotspot_items().len() as u16 + 1;
     let hotspot_h = if app.hotspot_qr.is_empty() {
-        7
+        // Bordes + estado + nombre, clave, USB, hueco y las teclas (2 líneas).
+        9 + extra
     } else {
-        (app.hotspot_qr.len() as u16 + 2).max(9)
+        (app.hotspot_qr.len() as u16 + 2).max(10 + extra)
     };
     let [area, hotspot_area] =
         Layout::vertical([Constraint::Min(4), Constraint::Length(hotspot_h)]).areas(area);
@@ -942,9 +946,14 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
             InputKind::Reply(..) => t("tui.input_reply"),
             InputKind::SendPath | InputKind::SendPathPc(..) => t("tui.input_path"),
             InputKind::SharePath(_) => t("tui.input_folder"),
+            InputKind::PhoneUpload => t("tui.input_path"),
+            InputKind::PhoneMkdir => t("gui.files.folder_name"),
             InputKind::NewSync(..) => t("tui.input_sync"),
             InputKind::HotspotSsid => t("gui.hotspot.ssid"),
             InputKind::HotspotPassword => t("gui.hotspot.password"),
+            InputKind::HotspotBlock => t("tui.hotspot_block"),
+            InputKind::HotspotAllow => t("tui.hotspot_allow"),
+            InputKind::HotspotUnlist => t("tui.hotspot_unlist"),
         };
         Line::from(vec![
             Span::styled(
@@ -1000,7 +1009,7 @@ fn wrap(s: &str, width: usize) -> Vec<String> {
 }
 
 /// Fecha local corta: «14:05» hoy, «12 nov 14:05» otro día.
-fn fmt_time(ms: i64) -> String {
+pub fn fmt_time(ms: i64) -> String {
     fn local(secs: i64) -> libc::tm {
         let t = secs as libc::time_t;
         // SAFETY: `localtime_r` solo escribe en `tm`, que vive en esta pila.
@@ -1058,6 +1067,60 @@ fn usb_line(app: &App) -> Line<'static> {
 
 /// «Compartir internet»: estado, nombre y clave, teclas y el QR si está
 /// encendida.
+/// Filtro y lista numerada: conectados y, después, los de la lista del
+/// filtro que no están conectados.
+fn hotspot_list_lines(app: &App) -> Vec<Line<'static>> {
+    let mode = app.hotspot_acl.0.as_str();
+    let filter = match mode {
+        "deny" => t("gui.hotspot.filter_deny"),
+        "allow" => t("gui.hotspot.filter_allow"),
+        _ => t("gui.hotspot.filter_off"),
+    };
+    let mut lines =
+        vec![Line::from(format!("{}: {filter}", t("gui.hotspot.filter_title"))).fg(DIM)];
+    for (i, (mac, label)) in app.hotspot_items().into_iter().enumerate() {
+        let client = app.hotspot_clients.iter().find(|c| c.0 == mac);
+        let name = if label.is_empty() {
+            t("gui.hotspot.unnamed").to_string()
+        } else {
+            label
+        };
+        let mut parts = vec![format!("{}. {name}", i + 1)];
+        match client {
+            Some((_, ip, _, vendor, random, signal, _, list, is_kushare)) => {
+                if *is_kushare {
+                    parts[0].push_str(" (kushare)");
+                }
+                if !ip.is_empty() {
+                    parts.push(ip.clone());
+                }
+                parts.push(if *random {
+                    format!("{mac} ({})", t("gui.hotspot.private_mac"))
+                } else if vendor.is_empty() {
+                    mac.clone()
+                } else {
+                    format!("{mac} ({vendor})")
+                });
+                if *signal != 0 {
+                    parts.push(format!("{signal} dBm"));
+                }
+                match list.as_str() {
+                    "deny" => parts.push(format!("[{}]", t("gui.hotspot.blocked"))),
+                    "allow" => parts.push(format!("[{}]", t("gui.hotspot.allowed"))),
+                    _ => {}
+                }
+            }
+            None => {
+                parts.push(mac.clone());
+                parts.push(format!("[{}]", t("tui.hotspot_offline")));
+            }
+        }
+        let line = Line::from(parts.join(" · "));
+        lines.push(if client.is_some() { line } else { line.fg(DIM) });
+    }
+    lines
+}
+
 fn draw_hotspot(frame: &mut Frame, area: Rect, app: &App) {
     let (active, starting, ssid, password, band, clients, error, alternative, switched) =
         &app.hotspot;
@@ -1098,6 +1161,7 @@ fn draw_hotspot(frame: &mut Frame, area: Rect, app: &App) {
             .fg(ACCENT),
         );
     }
+    lines.extend(hotspot_list_lines(app));
     lines.extend([
         Line::from(format!("{}: {ssid}", t("gui.hotspot.ssid"))),
         Line::from(format!("{}: {password}", t("gui.hotspot.password"))),

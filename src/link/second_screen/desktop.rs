@@ -59,7 +59,7 @@ pub fn describe() -> String {
     match detect() {
         Kind::Hyprland => "Hyprland: monitor virtual extendido".into(),
         Kind::Sway => "sway: monitor virtual extendido".into(),
-        Kind::Gnome => "GNOME: monitor virtual extendido (Mutter)".into(),
+        Kind::Gnome => "GNOME: monitor virtual extendido (portal)".into(),
         Kind::Kde => {
             "KDE Plasma: monitor virtual extendido (portal; pide permiso la primera vez)".into()
         }
@@ -74,11 +74,13 @@ fn run(cmd: &str, args: &[&str]) -> anyhow::Result<String> {
     let out = Command::new(cmd).args(args).output()?;
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
     if !out.status.success() {
-        anyhow::bail!(
-            "{cmd} {}: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
+        // hyprctl escribe sus errores en la salida normal, no en la de errores.
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let detail = [stderr.trim(), stdout.trim()]
+            .into_iter()
+            .find(|s| !s.is_empty())
+            .map_or_else(|| out.status.to_string(), str::to_string);
+        anyhow::bail!("{cmd} {}: {detail}", args.join(" "));
     }
     Ok(stdout)
 }

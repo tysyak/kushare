@@ -47,6 +47,10 @@ pub struct Output {
 struct ScreenConfig {
     #[serde(default)]
     always: Vec<String>,
+    /// Teléfonos con «Permitir siempre» para controlar este PC (touchpad,
+    /// teclado y segunda pantalla).
+    #[serde(default)]
+    remote: Vec<String>,
     /// Perfil elegido para ver cada PC (en el PC que controla).
     #[serde(default)]
     profiles: std::collections::BTreeMap<String, Profile>,
@@ -206,10 +210,34 @@ pub fn set_always(peer: &str, on: bool) -> anyhow::Result<()> {
     save_config(&cfg)
 }
 
+/// ¿Tiene `peer` permiso permanente para controlar este PC desde el teléfono?
+pub fn remote_always_allowed(peer: &str) -> bool {
+    load_config().remote.iter().any(|p| p == peer)
+}
+
+/// Quita (o da) el permiso permanente de control remoto a `peer`.
+pub fn set_remote_always(peer: &str, on: bool) -> anyhow::Result<()> {
+    let mut cfg = load_config();
+    cfg.remote.retain(|p| p != peer);
+    if on {
+        cfg.remote.push(peer.to_string());
+    }
+    save_config(&cfg)
+}
+
+/// A qué se refiere un «Permitir siempre».
+#[derive(Clone, Copy)]
+pub enum Scope {
+    /// Ver o controlar la pantalla (otro PC, por VNC).
+    Screen,
+    /// Controlar este PC desde el teléfono.
+    Remote,
+}
+
 /// Lo que espera una notificación de kushare-screen.
 enum Pending {
-    /// Pregunta de permiso: (respuesta, id del PC para «siempre»).
-    Ask(oneshot::Sender<bool>, String),
+    /// Pregunta de permiso: (respuesta, id del dispositivo para «siempre», alcance).
+    Ask(oneshot::Sender<bool>, String, Scope),
     /// Sesión en curso: «Cortar».
     Session(oneshot::Sender<()>),
 }
@@ -256,9 +284,12 @@ impl Screens {
                             continue;
                         };
                         match p {
-                            Pending::Ask(answer, peer) => {
+                            Pending::Ask(answer, peer, scope) => {
                                 if action == ALWAYS
-                                    && let Err(err) = set_always(&peer, true)
+                                    && let Err(err) = match scope {
+                                        Scope::Screen => set_always(&peer, true),
+                                        Scope::Remote => set_remote_always(&peer, true),
+                                    }
                                 {
                                     tracing::warn!(?err, "no se pudo guardar screen.toml");
                                 }
@@ -317,21 +348,28 @@ impl Screens {
     }
 
     async fn ask_now(&self, peer: &str, name: &str, output: &str, view_only: bool) -> bool {
-        let Some(notifier) = self.notifier().await else {
-            tracing::info!(%peer, "sin servidor de notificaciones: pantalla denegada");
-            return false;
-        };
         let summary = if view_only {
             tf("daemon.screen_ask_view", &[("name", &name)])
         } else {
             tf("daemon.screen_ask_control", &[("name", &name)])
+        };
+        self.ask_with(peer, summary, output_label(output), Scope::Screen)
+            .await
+    }
+
+    /// Pregunta Permitir / Permitir siempre / Rechazar con un texto dado.
+    /// Sin servidor de notificaciones o sin respuesta a tiempo, no.
+    pub async fn ask_with(&self, peer: &str, summary: String, body: String, scope: Scope) -> bool {
+        let Some(notifier) = self.notifier().await else {
+            tracing::info!(%peer, "sin servidor de notificaciones: permiso denegado");
+            return false;
         };
         let (tx, rx) = oneshot::channel();
         let id = match notifier
             .notify_full(&MirrorNotification {
                 app_name: "kushare".into(),
                 summary,
-                body: output_label(output),
+                body,
                 actions: vec![
                     (ALLOW.into(), t("daemon.screen_allow").into()),
                     (ALWAYS.into(), t("daemon.screen_always").into()),
@@ -351,12 +389,11 @@ impl Screens {
         self.pending
             .lock()
             .expect("mutex envenenado")
-            .insert(id, Pending::Ask(tx, peer.to_string()));
+            .insert(id, Pending::Ask(tx, peer.to_string(), scope));
         let answer = tokio::time::timeout(ASK_TIMEOUT, rx).await;
         self.pending.lock().expect("mutex envenenado").remove(&id);
-        if answer.is_err() {
-            let _ = notifier.close(id).await;
-        }
+        // Cerrarla siempre: algunos servidores (mako) no la quitan al pulsar un botón.
+        let _ = notifier.close(id).await;
         matches!(answer, Ok(Ok(true)))
     }
 

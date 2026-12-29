@@ -1,0 +1,61 @@
+# Comprobaciones en cada push y pull request: formato, clippy y tests del
+# workspace, y que el crate de la app de Android (kushare-android/rust, que
+# usa los crates de aquí por ruta) siga compilando.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Sin información de depuración: compila antes y ocupa menos en la caché.
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+
+jobs:
+  linux:
+    name: fmt · clippy · tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencias del sistema
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libdbus-1-dev libbluetooth-dev libwayland-dev
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+
+  android-crate:
+    name: crate de Android (kushare_mobile)
+    runs-on: ubuntu-24.04
+    steps:
+      # Los dos repos uno al lado del otro: kushare-android/rust usa ../../kushare.
+      - uses: actions/checkout@v4
+        with:
+          path: kushare
+      - uses: actions/checkout@v4
+        with:
+          repository: tysyak/kushare-android
+          path: kushare-android
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: kushare-android/rust
+      - name: clippy (anfitrión)
+        working-directory: kushare-android/rust
+        run: cargo clippy --all-targets -- -D warnings

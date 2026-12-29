@@ -233,8 +233,11 @@ kushare screen REIMU9 --profile velocidad      # calidad | equilibrado | velocid
 
 - **Touchpad y teclado**: la pantalla *Touchpad* de la app mueve el ratón y escribe en el PC (también por
   Bluetooth). El PC usa `/dev/uinput` (regla udev `70-kushare-uinput.rules` del paquete; tras instalar, vuelve a
-  entrar en la sesión) y el teclado virtual de Wayland para el texto; en GNOME, su API RemoteDesktop. Ajuste
-  *Control desde el teléfono* (`remote-input`).
+  entrar en la sesión) y el teclado virtual de Wayland para el texto; en GNOME, su API RemoteDesktop. La primera vez
+  en cada conexión el PC pregunta (*Permitir*, *Permitir siempre*, *Rechazar*; `kushare remote-forget` lo retira).
+  Ajuste *Control desde el teléfono* (`remote-input`).
+- **Archivos del teléfono**: explorar su almacenamiento interno, descargar, subir y crear carpetas (página *Archivos*,
+  `kushare phone-files`). Se activa en el teléfono: *Ajustes → Explorar archivos desde el PC*.
 - **Bloquear**: `kushare lock <dispositivo>` (o *Bloquear* en la página *Teléfono*); desde la app se bloquea el PC.
 - **Ver el teléfono** (como scrcpy): `kushare phone-screen <teléfono> [--profile calidad|equilibrado|velocidad]`.
   Para controlarlo hay que activar el servicio de accesibilidad de kushare en el teléfono.
@@ -243,8 +246,7 @@ kushare screen REIMU9 --profile velocidad      # calidad | equilibrado | velocid
 | Escritorio | Qué ve el teléfono |
 |---|---|
 | Hyprland, sway | un monitor virtual nuevo del tamaño del teléfono (se quita al cerrar) |
-| GNOME | un monitor virtual de Mutter (`RecordVirtual`) |
-| KDE Plasma 6 | un monitor virtual del portal (pregunta la primera vez) |
+| GNOME, KDE Plasma 6 | un monitor virtual del portal del escritorio (pregunta la primera vez y lo recuerda) |
 | niri y otros | una pantalla real reflejada |
 
 Todo el vídeo es H.264 por Wi-Fi y necesita GStreamer (`x264enc` para codificar, `avdec_h264` para ver el teléfono;
@@ -258,10 +260,15 @@ El PC puede crear su propia red Wi-Fi y compartir su internet con el teléfono *
 kushare hotspot config --ssid MiRed --random   # nombre y clave (o --password …)
 kushare hotspot on                             # la enciende y muestra el QR
 kushare hotspot send <teléfono>                # o se la manda por el enlace, sin escanear
+kushare hotspot clients                        # quién está conectado (nombre, IP, MAC, fabricante)
+kushare hotspot filter deny|allow|off          # lista negra, lista blanca o sin filtro
+kushare hotspot block <MAC>                    # (allow <MAC>, unlist <MAC>)
 kushare hotspot off
 ```
 
-En la GUI está en *Ajustes → Compartir internet* (con el QR y «Enviar al teléfono») y en la TUI en *Dispositivos* (`i`, `N`, `P`, `G`, `E`).
+En la GUI está en *Ajustes → Compartir internet* (con el QR, «Enviar al teléfono», los conectados y el filtro) y en la TUI en *Dispositivos* (`i`, `N`, `P`, `G`, `E`; filtro `F`, `B`, `K`, `X`).
+
+- **Quién está conectado y filtro por MAC**: nombre (el de kushare si es un dispositivo emparejado, si no el que dio al pedir IP), IP, MAC, fabricante y señal. Lista negra (entran todos menos los bloqueados) o blanca (solo entran los permitidos; al activarla se añaden los que ya estén conectados). Se aplica en caliente por el socket de control de `hostapd`: bloquear a alguien conectado lo echa al momento; solo pasar de lista blanca a otro modo (o al revés) reinicia la red unos segundos. Los teléfonos usan una MAC privada distinta en cada red, pero fija en esta, así que la lista sigue valiendo (el fabricante, eso sí, no se puede saber).
 
 - Necesita `hostapd`, `iw` y NetworkManager. La parte con root (interfaz virtual en modo punto de acceso y `hostapd`) la hace el ayudante `/usr/lib/kushare/kushare-hotspot` con `pkexec`: la primera vez pide tu contraseña de administrador.
 - La tarjeta tiene que admitir punto de acceso a la vez que está conectada (casi todas las Intel recientes lo hacen) y ambas redes van en el **mismo canal**. Si la red del PC está en un canal en el que la tarjeta no puede emitir (por ejemplo 36–48 en muchas Intel), kushare pasa sola la Wi-Fi del PC a otra antena de la misma red en un canal válido mientras la red esté encendida (y la deja como estaba al apagarla); con el ajuste `hotspot-auto-antenna` apagado, lo pregunta.

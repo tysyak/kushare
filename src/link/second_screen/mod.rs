@@ -10,8 +10,7 @@
 //! |---|---|---|---|
 //! | Hyprland | `hyprctl output create headless` | wlr-screencopy | wlr-virtual-pointer |
 //! | sway | `swaymsg create_output` | wlr-screencopy | wlr-virtual-pointer |
-//! | GNOME | Mutter `RecordVirtual` | PipeWire | Mutter RemoteDesktop |
-//! | KDE Plasma 6 | portal ScreenCast «virtual» | PipeWire | portal RemoteDesktop |
+//! | GNOME, KDE Plasma 6 | portal ScreenCast «virtual» (GNOME: Mutter `RecordVirtual` de respaldo) | PipeWire | portal RemoteDesktop |
 //! | niri y otros | espejo de una pantalla real | wlr-screencopy | wlr-virtual-pointer |
 
 mod desktop;
@@ -62,9 +61,34 @@ pub fn virtual_size(width: u32, height: u32, max: u32) -> (u32, u32, f64) {
     (w, h, scale)
 }
 
+/// Control de flujo con el teléfono.
+#[derive(Default)]
+pub struct Flow {
+    /// Fotogramas mandados y aún sin confirmar.
+    in_flight: AtomicU32,
+    /// El teléfono pidió un fotograma clave (perdió algo o vació su cola).
+    want_key: AtomicBool,
+}
+
 /// Comandos hacia el hilo del ratón.
 pub enum PointerCmd {
     Input(pb::PointerInput),
+}
+
+/// Cuenta un hilo de sesión vivo mientras exista.
+struct Running(Arc<AtomicU32>);
+
+impl Running {
+    fn new(count: &Arc<AtomicU32>) -> Self {
+        count.fetch_add(1, Ordering::Relaxed);
+        Self(count.clone())
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 /// Lo que hay que deshacer al terminar (quitar el monitor virtual…).
@@ -75,20 +99,28 @@ pub trait Teardown: Send {
 struct Session {
     peer: String,
     stop: Arc<AtomicBool>,
-    in_flight: Arc<AtomicU32>,
+    flow: Arc<Flow>,
     pointer: Option<std::sync::mpsc::Sender<PointerCmd>>,
 }
 
 pub struct SecondScreen {
     manager: LinkManager,
+    permission: Arc<super::remote_permission::RemotePermission>,
     session: Mutex<Option<Session>>,
+    /// Hilos de sesión vivos (hasta que han quitado su monitor virtual).
+    running: Arc<AtomicU32>,
 }
 
 impl SecondScreen {
-    pub fn new(manager: LinkManager) -> Arc<Self> {
+    pub fn new(
+        manager: LinkManager,
+        permission: Arc<super::remote_permission::RemotePermission>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             manager,
+            permission,
             session: Mutex::new(None),
+            running: Arc::new(AtomicU32::new(0)),
         })
     }
 
@@ -137,11 +169,15 @@ impl SecondScreen {
                 if let Some(s) = self.session.lock().expect("mutex envenenado").as_ref()
                     && s.peer == peer
                 {
-                    let _ = s
-                        .in_flight
-                        .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
-                            Some(n.saturating_sub(1))
-                        });
+                    let _ =
+                        s.flow
+                            .in_flight
+                            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                                Some(n.saturating_sub(1))
+                            });
+                    if a.want_keyframe {
+                        s.flow.want_key.store(true, Ordering::Relaxed);
+                    }
                 }
                 true
             }
@@ -175,6 +211,34 @@ impl SecondScreen {
         }
     }
 
+    /// Quita la sesión si sigue siendo la de `stop`; `false` si ya la
+    /// sustituyó otra.
+    fn finish_if_current(&self, stop: &Arc<AtomicBool>) -> bool {
+        let mut session = self.session.lock().expect("mutex envenenado");
+        match session.as_ref() {
+            Some(s) if Arc::ptr_eq(&s.stop, stop) => {
+                session.take();
+                true
+            }
+            Some(_) => false,
+            // Ya parada desde fuera (el teléfono la cerró): avisar igualmente.
+            None => true,
+        }
+    }
+
+    /// Al cerrar el daemon: para la sesión y espera a que quite el monitor
+    /// virtual (si no, se queda en el escritorio).
+    pub async fn shutdown(&self) {
+        self.stop(None);
+        for _ in 0..30 {
+            if self.running.load(Ordering::Relaxed) == 0 {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        tracing::warn!("la segunda pantalla no terminó a tiempo");
+    }
+
     pub fn peer_gone(&self, peer: &str) {
         self.stop(Some(peer));
     }
@@ -185,6 +249,7 @@ impl SecondScreen {
         if !self.manager.is_connected(peer) {
             anyhow::bail!("el teléfono no está conectado");
         }
+        self.permission.grant(peer);
         self.manager.send_feature(
             peer,
             pb::Feature {
@@ -222,6 +287,20 @@ impl SecondScreen {
         req: Request,
         features: Arc<super::features::Features>,
     ) {
+        // Ver el PC y moverle el ratón: hace falta permiso (salvo si lo
+        // ofreció este PC, que lo deja dado).
+        let name = self
+            .manager
+            .peers()
+            .into_iter()
+            .find(|p| p.device_id == peer)
+            .map(|p| p.device_name)
+            .unwrap_or_else(|| peer.clone());
+        if !self.permission.ask(&peer, &name).await {
+            let msg = kushare_i18n::t("daemon.remote_denied");
+            self.state(&peer, false, msg, (0, 0), "");
+            return;
+        }
         self.stop(None);
         features.ensure_bulk(&peer).await;
         if !self.manager.has_bulk(&peer) {
@@ -230,23 +309,27 @@ impl SecondScreen {
             return;
         }
         let stop = Arc::new(AtomicBool::new(false));
-        let in_flight = Arc::new(AtomicU32::new(0));
+        let flow = Arc::new(Flow::default());
         let (ptx, prx) = std::sync::mpsc::channel();
         *self.session.lock().expect("mutex envenenado") = Some(Session {
             peer: peer.clone(),
             stop: stop.clone(),
-            in_flight: in_flight.clone(),
+            flow: flow.clone(),
             pointer: Some(ptx),
         });
         // Los chunks de vídeo salen por un canal hacia la tarea que los manda.
         let (vtx, mut vrx) = mpsc::channel::<(Vec<u8>, bool, u32, u32)>(8);
         let thread_stop = stop.clone();
-        let flight = in_flight.clone();
+        let flight = flow.clone();
         let this = self.clone();
         let tpeer = peer.clone();
+        // Se descuenta al acabar el hilo (con el monitor ya quitado), o al
+        // soltarse el cierre si el hilo no llegó a arrancar.
+        let running = Running::new(&self.running);
         std::thread::Builder::new()
             .name("kushare-second".into())
             .spawn(move || {
+                let _running = running;
                 let result = run(
                     &req,
                     &thread_stop,
@@ -255,6 +338,14 @@ impl SecondScreen {
                     |data, key, w, h| vtx.blocking_send((data, key, w, h)).is_ok(),
                     |backend, size| this.state(&tpeer, true, "", size, backend),
                 );
+                // Si otra sesión ya sustituyó a esta (el teléfono volvió a
+                // pedir el vídeo), no se avisa ni se para nada: cerraría la nueva.
+                if !this.finish_if_current(&thread_stop) {
+                    if let Err(err) = result {
+                        tracing::debug!(%err, "segunda pantalla sustituida");
+                    }
+                    return;
+                }
                 match result {
                     Ok(()) => this.state(&tpeer, false, "", (0, 0), ""),
                     Err(err) => {
@@ -262,7 +353,6 @@ impl SecondScreen {
                         this.state(&tpeer, false, &err.to_string(), (0, 0), "");
                     }
                 }
-                this.stop(Some(&tpeer));
             })
             .ok();
         let mut seq = 0u32;
@@ -276,12 +366,12 @@ impl SecondScreen {
                 tracing::debug!(
                     fps = format!("{:.1}", count as f64 / secs),
                     kib_s = (bytes as f64 / secs / 1024.0) as u64,
-                    en_vuelo = in_flight.load(Ordering::Relaxed),
+                    en_vuelo = flow.in_flight.load(Ordering::Relaxed),
                     "segunda pantalla"
                 );
                 (count, bytes, since) = (0, 0, std::time::Instant::now());
             }
-            in_flight.fetch_add(1, Ordering::Relaxed);
+            flow.in_flight.fetch_add(1, Ordering::Relaxed);
             self.manager.send_feature(
                 &peer,
                 pb::Feature {
@@ -325,7 +415,7 @@ type Prepared = (
 fn run(
     req: &Request,
     stop: &Arc<AtomicBool>,
-    in_flight: &Arc<AtomicU32>,
+    flow: &Arc<Flow>,
     pointer_rx: std::sync::mpsc::Receiver<PointerCmd>,
     mut send: impl FnMut(Vec<u8>, bool, u32, u32) -> bool + Send,
     started: impl FnOnce(&str, (u32, u32)),
@@ -335,36 +425,29 @@ fn run(
     tracing::info!(?kind, w, h, scale, "segunda pantalla: preparando");
     // Monitor virtual o espejo, y cómo mover el ratón en él.
     let (source, mut teardown, pointer, label): Prepared = match (&kind, req.output.is_empty()) {
-        (desktop::Kind::Gnome, true) => {
-            let s = gnome::VirtualMonitor::start(w, h)?;
-            let node = s.node;
-            let mut ptr = s.pointer();
-            (
-                Source::PipeWire {
-                    node,
-                    fd: None,
-                    size: Some((w, h)),
-                },
-                Some(Box::new(s)),
-                Box::new(move |p| ptr(p)),
-                "gnome".into(),
-            )
-        }
-        (desktop::Kind::Kde, true) => {
-            let s = portal::VirtualMonitor::start()?;
-            let (node, fd) = (s.node, s.take_fd());
-            let mut ptr = s.pointer();
-            (
-                Source::PipeWire {
-                    node,
-                    fd,
-                    size: None,
-                },
-                Some(Box::new(s)),
-                Box::new(move |p| ptr(p)),
-                "kde".into(),
-            )
-        }
+        // GNOME: el portal (lo único que Mutter permite desde GNOME 45); si
+        // no hay portal o no admite monitores virtuales, Mutter directo.
+        (desktop::Kind::Gnome, true) => match portal::VirtualMonitor::start() {
+            Ok(s) => portal_source(s, Some((w, h)), "gnome"),
+            Err(err) if portal::is_refusal(&err) => return Err(err),
+            Err(err) => {
+                tracing::info!(%err, "GNOME: sin portal, se prueba Mutter directamente");
+                let s = gnome::VirtualMonitor::start(w, h)?;
+                let node = s.node;
+                let mut ptr = s.pointer();
+                (
+                    Source::PipeWire {
+                        node,
+                        fd: None,
+                        size: Some((w, h)),
+                    },
+                    Some(Box::new(s)),
+                    Box::new(move |p| ptr(p)),
+                    "gnome".into(),
+                )
+            }
+        },
+        (desktop::Kind::Kde, true) => portal_source(portal::VirtualMonitor::start()?, None, "kde"),
         (k, true) if k.can_create_output() => {
             let out = desktop::VirtualOutput::create(k, w, h, scale)?;
             let name = out.name.clone();
@@ -407,16 +490,7 @@ fn run(
             }
         }
     });
-    let result = stream(
-        req,
-        source,
-        (w, h),
-        stop,
-        in_flight,
-        &mut send,
-        started,
-        &label,
-    );
+    let result = stream(req, source, (w, h), stop, flow, &mut send, started, &label);
     if let Some(t) = teardown.as_mut() {
         t.teardown();
     }
@@ -430,7 +504,7 @@ fn stream(
     source: Source,
     (w, h): (u32, u32),
     stop: &Arc<AtomicBool>,
-    in_flight: &Arc<AtomicU32>,
+    flow: &Arc<Flow>,
     send: &mut (impl FnMut(Vec<u8>, bool, u32, u32) -> bool + Send),
     started: impl FnOnce(&str, (u32, u32)),
     label: &str,
@@ -461,24 +535,62 @@ fn stream(
                     ""
                 },
             );
-            let mut child = h264::spawn(&pipeline, None)?;
-            let mut stdin = child.stdin.take().expect("entrada del codificador");
-            let stdout = child.stdout.take().expect("salida del codificador");
-            let reader = reader_thread(stdout, ow, oh, stop.clone());
+            let spawn = || -> anyhow::Result<Encoder> {
+                let mut child = h264::spawn(&pipeline, None)?;
+                let stdin = child.stdin.take().expect("entrada del codificador");
+                let stdout = child.stdout.take().expect("salida del codificador");
+                let reader = reader_thread(stdout, ow, oh, stop.clone());
+                Ok((child, Some(stdin), reader))
+            };
+            let (mut child, mut stdin, mut reader) = spawn()?;
             started(label, (ow, oh));
             let frame_time = std::time::Duration::from_secs_f64(1.0 / fps as f64);
             let mut next = std::time::Instant::now();
+            let last_key = std::cell::Cell::new(std::time::Instant::now());
+            let mut last_restart: Option<std::time::Instant> = None;
+            let mut send_tracked = |data: Vec<u8>, key: bool, w: u32, h: u32| {
+                if key {
+                    last_key.set(std::time::Instant::now());
+                }
+                send(data, key, w, h)
+            };
             let result = (|| -> anyhow::Result<()> {
                 while !stop.load(Ordering::Relaxed) {
+                    // El teléfono perdió algo: con `gst-launch` no se puede
+                    // pedir un fotograma clave, pero el primero de un
+                    // codificador nuevo lo es (y arrancarlo cuesta poco). Si
+                    // el último clave acaba de salir, ya va de camino; si se
+                    // reinició hace poco, la petición espera su turno.
+                    if flow.want_key.load(Ordering::Relaxed)
+                        && last_key.get().elapsed() <= KEY_GRACE
+                    {
+                        flow.want_key.store(false, Ordering::Relaxed);
+                    }
+                    if flow.want_key.load(Ordering::Relaxed)
+                        && last_restart.is_none_or(|t| t.elapsed() > KEY_RESTART_EVERY)
+                    {
+                        flow.want_key.store(false, Ordering::Relaxed);
+                        tracing::debug!(
+                            "segunda pantalla: fotograma clave pedido, se reinicia el codificador"
+                        );
+                        drop(stdin.take());
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        (child, stdin, reader) = spawn()?;
+                        last_restart = Some(std::time::Instant::now());
+                    }
                     // Sin capturar si el teléfono va atrasado: el vídeo no se rompe.
-                    if in_flight.load(Ordering::Relaxed) < MAX_IN_FLIGHT {
+                    if flow.in_flight.load(Ordering::Relaxed) < MAX_IN_FLIGHT {
                         let frame = cap.grab()?;
                         if (frame.width, frame.height) != (cw, ch) {
                             anyhow::bail!("la pantalla cambió de tamaño");
                         }
-                        stdin.write_all(frame.data)?;
+                        stdin
+                            .as_mut()
+                            .expect("codificador abierto")
+                            .write_all(frame.data)?;
                     }
-                    pump(&reader, send, (ow, oh))?;
+                    pump(&reader, &mut send_tracked, (ow, oh))?;
                     next += frame_time;
                     let now = std::time::Instant::now();
                     if next > now {
@@ -490,6 +602,7 @@ fn stream(
                 Ok(())
             })();
             drop(stdin);
+            drop(reader);
             let _ = child.kill();
             let _ = child.wait();
             result
@@ -516,7 +629,7 @@ fn stream(
                         Ok(Ok((data, key))) => {
                             // Aquí no se puede frenar la captura: si el teléfono se
                             // atrasa se descarta hasta el siguiente clave.
-                            if in_flight.load(Ordering::Relaxed) >= MAX_IN_FLIGHT * 2 {
+                            if flow.in_flight.load(Ordering::Relaxed) >= MAX_IN_FLIGHT * 2 {
                                 skipping = true;
                             }
                             if skipping && !key {
@@ -553,6 +666,19 @@ fn fit(w: u32, h: u32, max: u32) -> (u32, u32) {
 }
 
 type Chunk = anyhow::Result<(Vec<u8>, bool)>;
+
+/// Codificador en marcha: proceso, su entrada y el lector de su salida.
+type Encoder = (
+    std::process::Child,
+    Option<std::process::ChildStdin>,
+    std::sync::mpsc::Receiver<Chunk>,
+);
+
+/// Si el último fotograma clave salió hace menos, no se reinicia el
+/// codificador al pedir otro (ya va de camino).
+const KEY_GRACE: std::time::Duration = std::time::Duration::from_millis(300);
+/// Como mucho un reinicio del codificador por este tiempo.
+const KEY_RESTART_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Lee el H.264 del codificador y lo parte en fotogramas.
 fn reader_thread(
@@ -593,7 +719,7 @@ fn reader_thread(
 /// Manda lo que ya haya codificado (sin esperar).
 fn pump(
     reader: &std::sync::mpsc::Receiver<Chunk>,
-    send: &mut (impl FnMut(Vec<u8>, bool, u32, u32) -> bool + Send),
+    send: &mut impl FnMut(Vec<u8>, bool, u32, u32) -> bool,
     (w, h): (u32, u32),
 ) -> anyhow::Result<()> {
     loop {
@@ -610,6 +736,19 @@ fn pump(
             }
         }
     }
+}
+
+/// Monitor virtual del portal como fuente; `size` lo fija (GNOME) o lo
+/// decide el escritorio (`None`, KDE).
+fn portal_source(s: portal::VirtualMonitor, size: Option<(u32, u32)>, label: &str) -> Prepared {
+    let (node, fd) = (s.node, s.take_fd());
+    let mut ptr = s.pointer(size);
+    (
+        Source::PipeWire { node, fd, size },
+        Some(Box::new(s)),
+        Box::new(move |p| ptr(p)),
+        label.into(),
+    )
 }
 
 #[cfg(test)]
@@ -649,17 +788,41 @@ mod manual {
             height: 2400,
             max_size: 1920,
             bitrate: 4_000_000,
-            fps: 30,
+            fps: std::env::var("KUSHARE_TEST_FPS")
+                .ok()
+                .and_then(|f| f.parse().ok())
+                .unwrap_or(30),
             output: std::env::var("KUSHARE_TEST_MIRROR").unwrap_or_default(),
         };
         let stop = Arc::new(AtomicBool::new(false));
-        let flight = Arc::new(AtomicU32::new(0));
+        let flight = Arc::new(Flow::default());
         let (_ptx, prx) = std::sync::mpsc::channel();
+        // A mitad, el «teléfono» pide un fotograma clave: con captura propia
+        // tiene que llegar otro enseguida (el codificador se reinicia).
+        let own_capture = Arc::new(AtomicBool::new(false));
+        let (f2, own2) = (flight.clone(), own_capture.clone());
+        // Los 3 s cuentan desde que empieza el vídeo (antes puede haber un
+        // diálogo del portal esperando respuesta).
         let s2 = stop.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_secs(3));
-            s2.store(true, Ordering::Relaxed);
-        });
+        let started = move |backend: &str, size: (u32, u32)| {
+            eprintln!("backend {backend} tamaño {size:?}");
+            let own = !backend.starts_with("gnome") && !backend.starts_with("kde");
+            own2.store(own, Ordering::Relaxed);
+            let s2 = s2.clone();
+            let f2 = f2.clone();
+            std::thread::spawn(move || {
+                if own {
+                    // Pedido a los 0,7 s y fin a los 1,8 s: con un GOP de 2 s,
+                    // el segundo clave solo puede venir del reinicio.
+                    std::thread::sleep(std::time::Duration::from_millis(700));
+                    f2.want_key.store(true, Ordering::Relaxed);
+                    std::thread::sleep(std::time::Duration::from_millis(1100));
+                } else {
+                    std::thread::sleep(std::time::Duration::from_secs(3));
+                }
+                s2.store(true, Ordering::Relaxed);
+            });
+        };
         let mut out = Vec::new();
         let (mut frames, mut keys) = (0, 0);
         run(
@@ -674,13 +837,18 @@ mod manual {
                 out.extend_from_slice(&data);
                 true
             },
-            |backend, size| eprintln!("backend {backend} tamaño {size:?}"),
+            started,
         )
         .expect("segunda pantalla");
         eprintln!("{frames} fotogramas, {keys} clave, {} bytes", out.len());
         if let Ok(p) = std::env::var("KUSHARE_TEST_H264") {
             std::fs::write(p, &out).unwrap();
         }
-        assert!(frames > 30 && keys >= 1);
+        // GNOME con la pantalla quieta solo manda el fotograma de mantenimiento
+        // (`keepalive-time` = 100 ms): ~10 fps más el arranque.
+        assert!(frames >= 20 && keys >= 1);
+        if own_capture.load(Ordering::Relaxed) {
+            assert!(keys >= 2, "el fotograma clave pedido no llegó");
+        }
     }
 }

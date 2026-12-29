@@ -11,7 +11,11 @@
 //!   unido al puente `kshbr0`, que el daemon crea con NetworkManager
 //!   (DHCP + NAT).
 //! - Informa por stdout, una línea por evento: `ready <canal> <banda>`,
-//!   `clients <n>`, `error <texto>`.
+//!   `clients <n>`, `stations <json>` (MAC, IP y nombre del DHCP, señal),
+//!   `error <texto>`.
+//! - Después de la configuración acepta órdenes por stdin, una línea JSON
+//!   cada una ([`shared::HelperCommand`]): cambiar la lista negra o blanca
+//!   en caliente, por el socket de control de hostapd (solo root).
 //! - Si la Wi-Fi del PC cambia de canal, reinicia `hostapd` en el nuevo.
 //! - Con `dedicated` (un adaptador libre, p. ej. un dongle USB) usa esa
 //!   interfaz entera como AP, en su propio canal (5 GHz si la radio puede,
@@ -24,7 +28,7 @@
 #[path = "../../link/hotspot_shared.rs"]
 mod shared;
 
-use shared::{AP_IFACE, BRIDGE, HelperConfig};
+use shared::{AP_IFACE, Acl, AclMode, BRIDGE, HelperCommand, HelperConfig, Station};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -35,10 +39,16 @@ use std::time::Duration;
 const RUN_DIR: &str = "/run/kushare-hotspot";
 /// Cada cuánto se mira el canal de la Wi-Fi del PC y los clientes.
 const CHECK_EVERY: Duration = Duration::from_secs(10);
+/// Socket de control de hostapd (dentro de RUN_DIR, 0700 root).
+const CTRL_DIR: &str = "/run/kushare-hotspot/ctrl";
+/// Concesiones del DHCP de NetworkManager en el puente.
+const LEASES: &str = "/var/lib/NetworkManager/dnsmasq-kshbr0.leases";
 
 enum Event {
     /// stdin cerrado: hay que apagar.
     Stop,
+    /// Orden del daemon.
+    Command(HelperCommand),
     /// Línea de la salida de hostapd (con su generación: al reiniciarlo
     /// por un cambio de canal, lo que diga el anterior se ignora).
     Hostapd(u32, String),
@@ -199,6 +209,7 @@ fn ap_mac(base: &str) -> Result<String, String> {
 
 fn write_config(
     cfg: &HelperConfig,
+    acl: &Acl,
     ap: &str,
     channel: u32,
     country: Option<&str>,
@@ -215,9 +226,21 @@ fn write_config(
     // tarjeta: el router de la red del PC lo expulsa y hostapd se cae. Mejor
     // rechazar a ese cliente.
     let deny = Path::new(RUN_DIR).join("deny.mac");
-    let mut macs = other_wifi_macs(ap).join("\n");
-    macs.push('\n');
-    write_private(&deny, macs.as_bytes())?;
+    let accept = Path::new(RUN_DIR).join("accept.mac");
+    let mut macs = other_wifi_macs(ap);
+    macs.extend(acl.effective_deny().iter().cloned());
+    write_private(&deny, format!("{}\n", macs.join("\n")).as_bytes())?;
+    write_private(&accept, format!("{}\n", acl.allow.join("\n")).as_bytes())?;
+    // Lista blanca: solo entran los de accept.mac (y nunca los de deny.mac).
+    let acl_lines = if acl.mode == AclMode::Allow {
+        format!(
+            "macaddr_acl=1\naccept_mac_file={}\ndeny_mac_file={}\n",
+            accept.display(),
+            deny.display()
+        )
+    } else {
+        format!("macaddr_acl=0\ndeny_mac_file={}\n", deny.display())
+    };
     let (mode, _) = shared::band(channel);
     let wide = if mode == "a" {
         format!("ieee80211n=1\nieee80211ac=1\n{extra}")
@@ -232,11 +255,10 @@ fn write_config(
         .unwrap_or_default();
     let text = format!(
         "interface={ap}\nbridge={BRIDGE}\ndriver=nl80211\nssid2={}\nutf8_ssid=1\n{country}\
-         hw_mode={mode}\nchannel={channel}\n{wide}wmm_enabled=1\n\
-         macaddr_acl=0\ndeny_mac_file={}\n\
+         hw_mode={mode}\nchannel={channel}\n{wide}wmm_enabled=1\n{acl_lines}\
+         ctrl_interface={CTRL_DIR}\nctrl_interface_group=0\n\
          wpa=2\nwpa_key_mgmt=WPA-PSK\nrsn_pairwise=CCMP\nwpa_passphrase={}\n",
         hex(cfg.ssid.as_bytes()),
-        deny.display(),
         cfg.password
     );
     write_private(&path, text.as_bytes())?;
@@ -335,10 +357,70 @@ fn release_dedicated(tools: &Tools, iface: &str) {
     }
 }
 
-fn stations(tools: &Tools, ap: &str) -> usize {
-    run(&tools.iw, &["dev", ap, "station", "dump"])
-        .map(|out| out.lines().filter(|l| l.starts_with("Station ")).count())
-        .unwrap_or(0)
+/// Dispositivos conectados, con la IP y el nombre que dieron al DHCP.
+fn stations(tools: &Tools, ap: &str) -> Vec<Station> {
+    let mut list = run(&tools.iw, &["dev", ap, "station", "dump"])
+        .map(|out| shared::parse_station_dump(&out))
+        .unwrap_or_default();
+    let leases = std::fs::read_to_string(LEASES)
+        .map(|t| shared::parse_leases(&t))
+        .unwrap_or_default();
+    for st in &mut list {
+        if let Some((_, ip, name)) = leases.iter().find(|(mac, _, _)| *mac == st.mac) {
+            st.ip = ip.clone();
+            st.hostname = name.clone();
+        }
+    }
+    list
+}
+
+/// Manda una orden al socket de control de hostapd y espera «OK».
+fn hostapd_ctrl(ap: &str, cmd: &str) -> Result<(), String> {
+    use std::os::unix::net::UnixDatagram;
+    let local = Path::new(RUN_DIR).join(format!("ctrl-client-{}", std::process::id()));
+    let _ = std::fs::remove_file(&local);
+    let sock = UnixDatagram::bind(&local).map_err(|e| format!("socket de control: {e}"))?;
+    let result = (|| {
+        sock.connect(Path::new(CTRL_DIR).join(ap))
+            .map_err(|e| format!("socket de control de hostapd: {e}"))?;
+        sock.set_read_timeout(Some(Duration::from_secs(2)))
+            .map_err(|e| e.to_string())?;
+        sock.send(cmd.as_bytes()).map_err(|e| e.to_string())?;
+        let mut buf = [0u8; 256];
+        let n = sock
+            .recv(&mut buf)
+            .map_err(|e| format!("hostapd no contestó: {e}"))?;
+        let reply = String::from_utf8_lossy(&buf[..n]);
+        if reply.trim() == "OK" {
+            Ok(())
+        } else {
+            Err(format!("hostapd: {cmd} → {}", reply.trim()))
+        }
+    })();
+    let _ = std::fs::remove_file(&local);
+    result
+}
+
+/// Aplica el cambio de listas a hostapd en marcha. Añadir a la negra o
+/// quitar de la blanca echa al instante a quien ya estuviera dentro.
+fn apply_acl_live(ap: &str, old: &Acl, new: &Acl) -> Result<(), String> {
+    let (add, remove) = shared::acl_diff(old.effective_deny(), new.effective_deny());
+    for mac in &add {
+        hostapd_ctrl(ap, &format!("DENY_ACL ADD_MAC {mac}"))?;
+    }
+    for mac in &remove {
+        hostapd_ctrl(ap, &format!("DENY_ACL DEL_MAC {mac}"))?;
+    }
+    // Primero se añade y luego se quita: quitar de la blanca desconecta a
+    // quien no esté en ella.
+    let (add, remove) = shared::acl_diff(&old.allow, &new.allow);
+    for mac in &add {
+        hostapd_ctrl(ap, &format!("ACCEPT_ACL ADD_MAC {mac}"))?;
+    }
+    for mac in &remove {
+        hostapd_ctrl(ap, &format!("ACCEPT_ACL DEL_MAC {mac}"))?;
+    }
+    Ok(())
 }
 
 /// Para hostapd con SIGTERM (desasocia a los clientes y deja la radio en
@@ -370,6 +452,7 @@ fn cleanup(tools: &Tools, cfg: &HelperConfig, child: &mut Option<Child>) {
     }
     let _ = std::fs::remove_file(Path::new(RUN_DIR).join("hostapd.conf"));
     let _ = std::fs::remove_file(Path::new(RUN_DIR).join("deny.mac"));
+    let _ = std::fs::remove_file(Path::new(RUN_DIR).join("accept.mac"));
 }
 
 fn main() {
@@ -425,10 +508,14 @@ fn main() {
     {
         let tx = tx.clone();
         std::thread::spawn(move || {
-            let mut sink = String::new();
+            let mut line = String::new();
             let stdin = std::io::stdin();
-            while stdin.read_line(&mut sink).map(|n| n > 0).unwrap_or(false) {
-                sink.clear();
+            while stdin.read_line(&mut line).map(|n| n > 0).unwrap_or(false) {
+                // Lo que no se entienda se ignora (un daemon más nuevo).
+                if let Ok(cmd) = serde_json::from_str::<HelperCommand>(&line) {
+                    let _ = tx.send(Event::Command(cmd));
+                }
+                line.clear();
             }
             let _ = tx.send(Event::Stop);
         });
@@ -461,9 +548,11 @@ fn main() {
     // Con adaptador dedicado en 5 GHz: más ancho de canal (se quita si
     // hostapd no arranca con él).
     let mut wide = cfg.dedicated;
+    let mut acl = cfg.acl.clone();
     let start = |channel: u32,
                  wide: bool,
                  generation: u32,
+                 acl: &Acl,
                  child: &mut Option<Child>|
      -> Result<(), String> {
         stop_hostapd(child);
@@ -480,11 +569,11 @@ fn main() {
         } else {
             String::new()
         };
-        let conf = write_config(&cfg, &ap, channel, country.as_deref(), &extra)?;
+        let conf = write_config(&cfg, acl, &ap, channel, country.as_deref(), &extra)?;
         *child = Some(start_hostapd(&tools, &conf, generation, &tx)?);
         Ok(())
     };
-    if let Err(err) = start(channel, wide, generation, &mut child) {
+    if let Err(err) = start(channel, wide, generation, &acl, &mut child) {
         say(&format!("error {err}"));
         cleanup(&tools, &cfg, &mut child);
         close_firewall(&tools, firewall);
@@ -492,7 +581,20 @@ fn main() {
     }
 
     let mut ready = false;
-    let mut clients = usize::MAX;
+    let mut last: Option<Vec<Station>> = None;
+    let report = |last: &mut Option<Vec<Station>>| {
+        let now = stations(&tools, &ap);
+        if last.as_ref() != Some(&now) {
+            if last.as_ref().is_none_or(|l| l.len() != now.len()) {
+                say(&format!("clients {}", now.len()));
+            }
+            say(&format!(
+                "stations {}",
+                serde_json::to_string(&now).unwrap_or_else(|_| "[]".into())
+            ));
+            *last = Some(now);
+        }
+    };
     for event in rx {
         match event {
             Event::Stop => break,
@@ -503,11 +605,7 @@ fn main() {
                     say(&format!("ready {channel} {}", shared::band(channel).1));
                 } else if line.contains("AP-STA-CONNECTED") || line.contains("AP-STA-DISCONNECTED")
                 {
-                    let n = stations(&tools, &ap);
-                    if n != clients {
-                        clients = n;
-                        say(&format!("clients {n}"));
-                    }
+                    report(&mut last);
                 } else if !(ready || cfg.dedicated && channel > 14)
                     && (line.contains("Could not")
                         || line.contains("Failed")
@@ -526,7 +624,7 @@ fn main() {
                     channel = shared::FALLBACK_CHANNEL;
                 }
                 generation += 1;
-                if let Err(err) = start(channel, wide, generation, &mut child) {
+                if let Err(err) = start(channel, wide, generation, &acl, &mut child) {
                     say(&format!("error {err}"));
                     break;
                 }
@@ -546,17 +644,42 @@ fn main() {
                     channel = now;
                     ready = false;
                     generation += 1;
-                    if let Err(err) = start(channel, wide, generation, &mut child) {
+                    if let Err(err) = start(channel, wide, generation, &acl, &mut child) {
                         say(&format!("error {err}"));
                         break;
                     }
                 } else if ready {
-                    let n = stations(&tools, &ap);
-                    if n != clients {
-                        clients = n;
-                        say(&format!("clients {n}"));
+                    // También recoge la IP y el nombre, que llegan después.
+                    report(&mut last);
+                }
+            }
+            Event::Command(HelperCommand::SetAcl { acl: new }) => {
+                if let Err(err) = new.validate() {
+                    say(&format!("error {err}"));
+                    continue;
+                }
+                let old = std::mem::replace(&mut acl, new);
+                // Los archivos siempre al día (por si hostapd se reinicia).
+                let extra = if wide {
+                    shared::wide_config(&phy_info(&tools, &cfg.base_iface), channel)
+                } else {
+                    String::new()
+                };
+                let written = write_config(&cfg, &acl, &ap, channel, country.as_deref(), &extra);
+                // Entrar o salir de la lista blanca cambia `macaddr_acl`:
+                // hace falta reiniciar hostapd (los clientes se reconectan).
+                let restart = (old.mode == AclMode::Allow) != (acl.mode == AclMode::Allow)
+                    || written.is_err()
+                    || (ready && apply_acl_live(&ap, &old, &acl).is_err());
+                if restart && ready {
+                    ready = false;
+                    generation += 1;
+                    if let Err(err) = start(channel, wide, generation, &acl, &mut child) {
+                        say(&format!("error {err}"));
+                        break;
                     }
                 }
+                report(&mut last);
             }
         }
     }

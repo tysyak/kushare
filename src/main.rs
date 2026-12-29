@@ -574,6 +574,7 @@ async fn run(settings: Settings, link_port: u16) -> anyhow::Result<()> {
     }
 
     link.mounts.unmount_all();
+    link.second_screen.shutdown().await;
     link.hotspot.stop().await;
     link.usbnet.stop().await;
     link.plugins.stop_all().await;

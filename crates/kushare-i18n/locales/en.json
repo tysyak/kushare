@@ -66,7 +66,10 @@
     "screen_cut": "Disconnect",
     "screen_main": "Main screen",
     "screen_output": "Screen {output}",
-    "phone_screen_needs_wifi": "the phone screen only goes over Wi-Fi: the phone and the PC must be on the same network"
+    "phone_screen_needs_wifi": "the phone screen only goes over Wi-Fi: the phone and the PC must be on the same network",
+    "remote_ask": "{name} wants to control this PC",
+    "remote_ask_detail": "Mouse, keyboard and second screen from the phone. \"Allow\" lasts until it disconnects.",
+    "remote_denied": "Denied on the PC (or no answer). Try again in a few minutes."
   },
   "gui": {
     "apps": {
@@ -128,6 +131,21 @@
       "waiting": "Waiting",
       "waiting_detail": "It will connect by itself when the phone is nearby."
     },
+    "files": {
+      "subtitle": "The phone's internal storage",
+      "none_detail": "Pair a phone to browse its files.",
+      "root": "Storage",
+      "download": "Download",
+      "download_selected": "Download to Downloads",
+      "upload": "Upload here",
+      "new_folder": "New folder",
+      "folder_name": "Folder name",
+      "create": "Create",
+      "selected": "{n} selected",
+      "empty": "Empty folder",
+      "downloading": "Downloading {n} file(s): they will arrive in Downloads",
+      "uploading": "Uploading {n} file(s) to the phone"
+    },
     "nav": {
       "devices": "Devices",
       "home": "Home",
@@ -141,7 +159,8 @@
       "clipboard": "Clipboard",
       "camera": "Camera & mic",
       "plugins": "Plugins",
-      "folders": "Folders"
+      "folders": "Folders",
+      "files": "Files"
     },
     "pairing": {
       "hint": "Check that the other device shows the same code",
@@ -256,7 +275,10 @@
       "bt_adapter": "Bluetooth adapter",
       "bt_adapter_detail": "The one kushare uses with the phone. If you switch, first pair the phone over Bluetooth with the new adapter.",
       "remote_input": "Control from the phone",
-      "remote_input_detail": "The phone can move the mouse, type and lock this PC (touchpad, keyboard and second screen in the app)."
+      "remote_input_detail": "The phone can move the mouse, type and lock this PC (touchpad, keyboard and second screen in the app).",
+      "remote_forget": "Ask again",
+      "remote_forget_detail": "The first time a phone controls the PC it is asked (Allow, Allow always or Deny). This revokes the permissions given.",
+      "remote_forgotten": "Phones will have to ask for permission again"
     },
     "theme": {
       "dark": "Dark",
@@ -475,7 +497,33 @@
       "auto_antenna": "Switch antenna automatically",
       "auto_antenna_detail": "If the PC's Wi-Fi channel cannot be used, it moves to another antenna of the same network while the network is on.",
       "switched": "The PC's Wi-Fi uses the antenna on {antenna} while the network is on; turning it off restores the previous one.",
-      "adapter": "Wi-Fi adapter"
+      "adapter": "Wi-Fi adapter",
+      "clients_title": "Connected",
+      "no_clients": "Nobody connected yet.",
+      "private_mac": "private MAC",
+      "unknown_vendor": "unknown maker",
+      "no_ip": "no IP yet",
+      "unnamed": "Unnamed device",
+      "kushare_tag": "kushare",
+      "block": "Block",
+      "unblock": "Unblock",
+      "allow": "Allow",
+      "disallow": "Revoke",
+      "filter_title": "MAC filter",
+      "filter_off": "No filter",
+      "filter_deny": "Blocklist",
+      "filter_allow": "Allowlist",
+      "filter_off_detail": "Anyone with the password can join.",
+      "filter_deny_detail": "Everyone except blocked devices can join. Blocking a connected device kicks it right away.",
+      "filter_allow_detail": "Only listed devices can join. Turning it on adds the devices already connected.",
+      "filter_note": "Phones use a different private MAC on each network, but always the same one on this network: the list keeps working.",
+      "mac_placeholder": "MAC (aa:bb:cc:dd:ee:ff)",
+      "add": "Add",
+      "list_empty": "The list is empty.",
+      "blocked": "Blocked",
+      "allowed": "Allowed",
+      "unlisted": "Removed from the list",
+      "filter_set": "Filter changed"
     },
     "adapter": {
       "auto": "Automatic",
@@ -620,7 +668,7 @@
     "keys_qr": "s scan · Enter open/copy · c copy · g save · x delete",
     "mic": "Microphone",
     "keys_dtmf": "In a call: 0–9 * # send tones",
-    "keys_hotspot": "i on/off · N name · P password · G random password · E send to phone · A use another antenna · u internet over USB",
+    "keys_hotspot": "i on/off · N name · P password · G random password · E send to phone · A use another antenna · u internet over USB · F filter · B block · K allow · X remove from list",
     "keys_plugins": "Enter enable/disable or press the button",
     "not_a_pc": "Pick a PC from the list (phones use the Send tab)",
     "send_to_pc": "file to a PC",
@@ -630,11 +678,17 @@
     "input_folder": "Folder to share",
     "input_sync": "Local, remote [pull] [mirror]",
     "keys_folders": "Enter mount/open/sync · u unmount · a/w share · n sync · x remove",
+    "keys_files": "Enter open/mark · Backspace up · d download · u upload file · n new folder · r reload",
     "screen_of_pc": "a PC’s screen (main/all)",
     "screen_next": "next screen",
     "screen_profile": "Screen profile: {profile} (used when opening it)",
     "profile": "profile",
-    "keys_screens": "L: lock the phone · W: view its screen (window) · Y: second screen (open/close)"
+    "keys_screens": "L: lock the phone · W: view its screen (window) · Y: second screen (open/close)",
+    "hotspot_block": "Block (number or MAC)",
+    "hotspot_allow": "Allow (number or MAC)",
+    "hotspot_unlist": "Remove from the list (number or MAC)",
+    "hotspot_no_item": "There is no such number in the list",
+    "hotspot_offline": "not connected"
   },
   "cli": {
     "screen_no_outputs": "The other PC has no screens (Wayland session?)",
@@ -642,6 +696,9 @@
     "locked": "{device} screen locked.",
     "type_nothing": "Give some text or a key (--key).",
     "phone_screen_opening": "Opening the {device} screen… (accept sharing it on the phone)",
-    "second_screen_asked": "{device} will open as a second screen (hold it in landscape)."
+    "second_screen_asked": "{device} will open as a second screen (hold it in landscape).",
+    "remote_forgotten": "{device} can no longer control this PC without asking.",
+    "phone_files_getting": "Downloading {count} file(s) from the phone: they will arrive in Downloads (with a notification).",
+    "phone_files_putting": "Uploading {count} file(s) to the phone (with a notification when done)."
   }
 }

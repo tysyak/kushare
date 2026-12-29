@@ -629,6 +629,69 @@ async fn reconnect_loop_restores_a_dropped_link() {
     reconnect.abort();
 }
 
+/// Dialer cuya «dirección de B» la tiene ahora C (DHCP la reasignó).
+struct StaleAddressDialer {
+    c: LinkManager,
+    addr: std::net::SocketAddr,
+    attempts: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl kushare_link::Dialer for StaleAddressDialer {
+    fn dial(&self, _peer: kushare_link::PeerRecord) -> kushare_link::DialFuture {
+        let (c, addr) = (self.c.clone(), self.addr);
+        self.attempts.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async move {
+            let (proxy, ours, theirs) = Proxy::new();
+            tokio::spawn(async move {
+                let _keep = proxy;
+                let _ = c.accept(theirs, test_transport()).await;
+                std::future::pending::<()>().await;
+            });
+            Ok((
+                Box::new(ours) as Box<dyn kushare_link::LinkStream>,
+                Transport::Tcp(addr),
+            ))
+        })
+    }
+}
+
+#[tokio::test]
+async fn reconnect_forgets_an_address_now_owned_by_another_peer() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, b, proxy_ab) = paired(dir.path()).await;
+    let mut c = node(dir.path(), "c");
+    let (_proxy_ac, _, _, ra, rc) = pair(&mut a, &mut c, true, true).await;
+    ra.unwrap();
+    rc.unwrap();
+    let b_id = b.mgr.device_id().to_string();
+    let addr: std::net::SocketAddr = "192.168.0.15:47816".parse().unwrap();
+    a.mgr.note_sighting(&b_id, addr);
+    proxy_ab.cut();
+    eventually("A ve caer a B", || !a.mgr.is_connected(&b_id)).await;
+
+    let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let dialer = StaleAddressDialer {
+        c: c.mgr.clone(),
+        addr,
+        attempts: attempts.clone(),
+    };
+    let mgr = a.mgr.clone();
+    let reconnect = tokio::spawn(async move { mgr.run_reconnect(dialer).await });
+    eventually("A olvida la dirección de B", || {
+        a.mgr
+            .peers()
+            .iter()
+            .any(|p| p.device_id == b_id && p.last_tcp_addr.is_none())
+    })
+    .await;
+    assert!(!a.mgr.is_connected(&b_id), "C no se hace pasar por B");
+    assert!(
+        a.mgr.is_connected(c.mgr.device_id()),
+        "el enlace con C sigue"
+    );
+    reconnect.abort();
+}
+
 #[tokio::test]
 async fn echoes_of_own_mirrors_are_not_forwarded() {
     let dir = tempfile::tempdir().unwrap();
@@ -834,4 +897,196 @@ async fn bluetooth_control_link_replaces_a_wifi_one() {
             .unwrap()
             .starts_with("bluetooth")
     );
+}
+
+/// Explorador de archivos: `a` hace de PC y `b` de teléfono con `FsServer`.
+#[tokio::test]
+async fn file_browser_lists_uploads_and_downloads_inside_the_root() {
+    use kushare_link::files::{FileReceiver, FileSender, SendOptions, done_feature};
+    use kushare_link::fs::FsServer;
+    use kushare_link::pb::{self, feature::Kind as F};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b, _proxy) = paired(dir.path()).await;
+    let phone_id = b.mgr.device_id().to_string();
+    let root = dir.path().join("almacenamiento");
+    std::fs::create_dir_all(root.join("DCIM")).unwrap();
+    std::fs::write(root.join("b.txt"), b"hola desde el telefono").unwrap();
+    std::fs::write(dir.path().join("secreto"), b"no").unwrap();
+    let pc_downloads = dir.path().join("descargas");
+
+    // Teléfono: el bucle de eventos de la app.
+    let phone_sender = Arc::new(FileSender::new());
+    let fs = Arc::new(FsServer::new(phone_sender.clone()));
+    let (uploaded_tx, mut uploaded) = tokio::sync::mpsc::unbounded_channel();
+    {
+        let (fs, mgr, mut events) = (fs.clone(), b.mgr.clone(), b.events);
+        tokio::spawn(async move {
+            while let Some(event) = events.recv().await {
+                if let LinkEvent::Feature {
+                    device_id,
+                    feature: pb::Feature { kind: Some(kind) },
+                } = event
+                {
+                    if let F::FileDone(d) = &kind {
+                        phone_sender.on_done(d);
+                    } else if let Some(Some(r)) = fs.on_feature(&mgr, &device_id, &kind).await {
+                        let _ = uploaded_tx.send(r.path);
+                    }
+                }
+            }
+        });
+    }
+    // PC: recibe descargas, confirma subidas y entrega las respuestas.
+    let pc_sender = Arc::new(FileSender::new());
+    let (replies_tx, mut replies) = tokio::sync::mpsc::unbounded_channel();
+    {
+        let (sender, mgr, mut events, downloads) = (
+            pc_sender.clone(),
+            a.mgr.clone(),
+            a.events,
+            pc_downloads.clone(),
+        );
+        tokio::spawn(async move {
+            let mut receiver = FileReceiver::new();
+            while let Some(event) = events.recv().await {
+                let LinkEvent::Feature {
+                    device_id,
+                    feature: pb::Feature { kind: Some(kind) },
+                } = event
+                else {
+                    continue;
+                };
+                match kind {
+                    F::FileDone(d) => {
+                        sender.on_done(&d);
+                    }
+                    F::FileChunk(c) => {
+                        let dl = downloads.clone();
+                        if let Some(r) =
+                            receiver.on_chunk(&device_id, &c, |_| Ok(dl)).await.unwrap()
+                        {
+                            mgr.send_feature(
+                                &device_id,
+                                done_feature(c.transfer_id, Ok(&r.saved_as)),
+                            );
+                        }
+                    }
+                    other => {
+                        let _ = replies_tx.send(other);
+                    }
+                }
+            }
+        });
+    }
+    let ask = |kind: F| {
+        a.mgr
+            .send_feature(&phone_id, pb::Feature { kind: Some(kind) });
+    };
+    let mut reply = async || {
+        tokio::time::timeout(WAIT, replies.recv())
+            .await
+            .expect("sin respuesta del teléfono")
+            .unwrap()
+    };
+
+    // Apagado por defecto.
+    ask(F::FsListRequest(pb::FsListRequest {
+        request_id: 1,
+        path: String::new(),
+    }));
+    match reply().await {
+        F::FsList(l) => assert_eq!(l.error, kushare_link::fs::DISABLED),
+        other => panic!("{other:?}"),
+    }
+
+    fs.set_root(Some(&root)).unwrap();
+    ask(F::FsListRequest(pb::FsListRequest {
+        request_id: 2,
+        path: String::new(),
+    }));
+    match reply().await {
+        F::FsList(l) => {
+            assert_eq!(l.request_id, 2);
+            let names: Vec<_> = l.entries.iter().map(|e| (e.name.as_str(), e.dir)).collect();
+            assert_eq!(names, [("DCIM", true), ("b.txt", false)]);
+        }
+        other => panic!("{other:?}"),
+    }
+    ask(F::FsListRequest(pb::FsListRequest {
+        request_id: 3,
+        path: "../".into(),
+    }));
+    match reply().await {
+        F::FsList(l) => assert!(!l.error.is_empty()),
+        other => panic!("{other:?}"),
+    }
+
+    ask(F::FsMkdir(pb::FsMkdir {
+        request_id: 4,
+        path: "DCIM/Nueva".into(),
+    }));
+    match reply().await {
+        F::FsResult(r) => assert!(r.ok, "{}", r.error),
+        other => panic!("{other:?}"),
+    }
+    assert!(root.join("DCIM/Nueva").is_dir());
+
+    // Subida a una carpeta (más de un trozo).
+    let local = dir.path().join("subir.bin");
+    let data: Vec<u8> = (0..600_000u32).map(|i| (i % 251) as u8).collect();
+    std::fs::write(&local, &data).unwrap();
+    let opts = SendOptions {
+        dest_dir: "DCIM/Nueva",
+        ..Default::default()
+    };
+    let saved = pc_sender
+        .send_path(&a.mgr, &phone_id, &local, &opts, |_, _| {})
+        .await
+        .unwrap();
+    assert_eq!(saved, "subir.bin");
+    assert_eq!(
+        std::fs::read(root.join("DCIM/Nueva/subir.bin")).unwrap(),
+        data
+    );
+    let got = tokio::time::timeout(WAIT, uploaded.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(got.ends_with("DCIM/Nueva/subir.bin"));
+    // Fuera de la raíz: rechazado.
+    let opts = SendOptions {
+        dest_dir: "../",
+        ..Default::default()
+    };
+    assert!(
+        pc_sender
+            .send_path(&a.mgr, &phone_id, &local, &opts, |_, _| {})
+            .await
+            .is_err()
+    );
+    assert!(!dir.path().join("subir.bin (1)").exists());
+
+    // Descarga: llega a Descargas del PC y luego el FsResult.
+    ask(F::FsGet(pb::FsGet {
+        request_id: 5,
+        paths: vec!["b.txt".into()],
+    }));
+    match reply().await {
+        F::FsResult(r) => assert!(r.ok, "{}", r.error),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        std::fs::read(pc_downloads.join("b.txt")).unwrap(),
+        b"hola desde el telefono"
+    );
+    ask(F::FsGet(pb::FsGet {
+        request_id: 6,
+        paths: vec!["../secreto".into()],
+    }));
+    match reply().await {
+        F::FsResult(r) => assert!(!r.ok),
+        other => panic!("{other:?}"),
+    }
+    assert!(!pc_downloads.join("secreto").exists());
 }

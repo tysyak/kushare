@@ -37,6 +37,7 @@ mod hardware;
 mod local_audio;
 mod phone_audio;
 mod phone_data;
+mod phone_files;
 mod photos;
 
 pub use local_audio::*;
@@ -423,6 +424,8 @@ impl Features {
             F::ActiveNotifications(r) => Some(r.request_id),
             F::Wallpaper(r) => Some(r.request_id),
             F::CommandResult(r) => Some(r.request_id),
+            F::FsList(r) => Some(r.request_id),
+            F::FsResult(r) => Some(r.request_id),
             _ => None,
         };
         if let Some(id) = response_id {
@@ -617,6 +620,9 @@ impl Features {
             F::SmsChanged(_) => return None,
             // Solo tienen sentido hacia un teléfono (o ya se trataron arriba).
             F::SetRingerMode(_)
+            | F::FsListRequest(_)
+            | F::FsGet(_)
+            | F::FsMkdir(_)
             | F::CallCommand(_)
             | F::PhotoListRequest(_)
             | F::PhotoRequest(_)
@@ -648,6 +654,8 @@ impl Features {
             | F::Wallpaper(_)
             | F::PhotoDelete(_)
             | F::CommandResult(_)
+            | F::FsList(_)
+            | F::FsResult(_)
             | F::WifiNetwork(_)
             | F::UsbTether(_)
             | F::UsbTetherStop(_)
@@ -792,6 +800,17 @@ impl Features {
                 },
             );
         }
+    }
+
+    /// Peer emparejado que anunció `ip` como dirección de red local (p. ej.
+    /// el teléfono conectado a la red compartida del PC).
+    pub fn peer_at_ip(&self, ip: std::net::IpAddr) -> Option<String> {
+        self.lan
+            .lock()
+            .expect("mutex envenenado")
+            .iter()
+            .find(|(_, addrs)| addrs.iter().any(|a| a.ip() == ip))
+            .map(|(peer, _)| peer.clone())
     }
 
     /// ¿Se alcanzó a `peer_id` por Wi-Fi en la última prueba?

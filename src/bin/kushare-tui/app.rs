@@ -5,8 +5,9 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use futures_util::StreamExt;
 use kushare_dbus::{
-    CallLogRow, CameraRow, ClipRow, DaemonProxy, HotspotRow, MicRow, PeerRow, PeerStateReply,
-    PhoneNotificationRow, QrRow, SmsRow, SmsThreadRow, UsbNetRow, WebcamRow,
+    CallLogRow, CameraRow, ClipRow, DaemonProxy, HotspotAclRow, HotspotClientRow, HotspotRow,
+    MicRow, PeerRow, PeerStateReply, PhoneNotificationRow, QrRow, SmsRow, SmsThreadRow, UsbNetRow,
+    WebcamRow,
 };
 use kushare_i18n::{t, tf};
 use std::collections::HashMap;
@@ -30,6 +31,8 @@ pub enum Tab {
     Plugins,
     /// Solo sale con algún PC emparejado.
     Folders,
+    /// Explorador de archivos del teléfono (con un teléfono emparejado).
+    Files,
 }
 
 impl Tab {
@@ -60,6 +63,7 @@ impl Tab {
             Tab::Qr => t("gui.camera.qr_title"),
             Tab::Plugins => t("gui.nav.plugins"),
             Tab::Folders => t("gui.nav.folders"),
+            Tab::Files => t("gui.nav.files"),
         }
     }
 
@@ -77,6 +81,7 @@ impl Tab {
             "qr" => Tab::Qr,
             "plugins" => Tab::Plugins,
             "folders" => Tab::Folders,
+            "files" => Tab::Files,
             _ => return None,
         })
     }
@@ -109,12 +114,20 @@ pub enum InputKind {
     SendPathPc(String, String),
     /// Carpeta a compartir (con escritura o no).
     SharePath(bool),
+    /// Archivo a subir a la carpeta abierta del teléfono.
+    PhoneUpload,
+    /// Nombre de la carpeta nueva en el teléfono.
+    PhoneMkdir,
     /// Nueva sincronización con el PC (id, nombre).
     NewSync(String, String),
     /// Nombre de la red de «Compartir internet».
     HotspotSsid,
     /// Clave de esa red.
     HotspotPassword,
+    /// Número de la lista o MAC a bloquear / permitir / quitar.
+    HotspotBlock,
+    HotspotAllow,
+    HotspotUnlist,
 }
 
 #[derive(Debug, Clone)]
@@ -135,7 +148,7 @@ pub enum Ev {
     QrChanged,
     HotspotChanged,
     /// Estado del punto de acceso y texto de su QR.
-    Hotspot(HotspotRow, String),
+    Hotspot(HotspotRow, String, Vec<HotspotClientRow>, HotspotAclRow),
     /// Estado del internet por USB.
     Usb(UsbNetRow),
     Cameras(Result<Vec<CameraRow>, String>),
@@ -146,6 +159,10 @@ pub enum Ev {
     Folders(crate::folders::Folders),
     /// Resultado de una orden de la pestaña *Carpetas* (se vuelve a leer).
     FoldersDone(Result<String, String>),
+    /// Carpeta del teléfono leída: (ruta, entradas).
+    PhoneFiles(String, Result<Vec<kushare_dbus::FsRow>, String>),
+    /// Resultado de una orden de la pestaña *Archivos* (y si volver a leer).
+    FilesDone(Result<String, String>, bool),
     Snapshot {
         name: String,
         peers: Vec<PeerRow>,
@@ -188,9 +205,13 @@ pub struct App {
     pub qr: Vec<QrRow>,
     pub plugins: Vec<kushare_plugin::PluginInfo>,
     pub folders: crate::folders::Folders,
+    pub files: crate::phone_files::PhoneFiles,
     /// «Compartir internet»: estado y QR ya dibujado (líneas Unicode).
     pub hotspot: HotspotRow,
     pub hotspot_qr: Vec<String>,
+    /// Dispositivos conectados y filtro por MAC.
+    pub hotspot_clients: Vec<HotspotClientRow>,
+    pub hotspot_acl: HotspotAclRow,
     pub usb: UsbNetRow,
     /// Selección de cada lista (por pestaña).
     pub selected: HashMap<&'static str, usize>,
@@ -240,8 +261,11 @@ impl App {
             qr: Vec::new(),
             plugins: Vec::new(),
             folders: Default::default(),
+            files: Default::default(),
             hotspot: Default::default(),
             hotspot_qr: Vec::new(),
+            hotspot_clients: Vec::new(),
+            hotspot_acl: Default::default(),
             usb: Default::default(),
             selected: HashMap::new(),
             input: None,
@@ -333,6 +357,8 @@ impl App {
             Ev::Hotspot(
                 d.hotspot_status().await.unwrap_or_default(),
                 d.hotspot_qr().await.unwrap_or_default(),
+                d.hotspot_clients().await.unwrap_or_default(),
+                d.hotspot_acl().await.unwrap_or_default(),
             )
         });
     }
@@ -344,6 +370,9 @@ impl App {
         }
         if self.tab == Tab::Folders {
             self.load_folders();
+        }
+        if self.tab == Tab::Files {
+            self.load_phone_files(self.files.path.clone());
         }
         let Some(peer) = self.phone().map(|p| p.0.clone()) else {
             return;
@@ -411,6 +440,9 @@ impl App {
         }
         if self.pc_peers().next().is_some() {
             tabs.push(Tab::Folders);
+        }
+        if self.phone().is_some() {
+            tabs.push(Tab::Files);
         }
         tabs
     }
@@ -539,7 +571,9 @@ impl App {
                 }
                 self.usb = row;
             }
-            Ev::Hotspot(row, qr) => {
+            Ev::Hotspot(row, qr, clients, acl) => {
+                self.hotspot_clients = clients;
+                self.hotspot_acl = acl;
                 self.hotspot_qr = if row.0 {
                     crate::qr_text::qr_lines(&qr)
                 } else {
@@ -636,6 +670,17 @@ impl App {
             }
             Ev::Done(Err(e)) => self.toast(e),
             Ev::Folders(f) => self.folders = f,
+            Ev::PhoneFiles(path, r) => self.on_phone_files(path, r),
+            Ev::FilesDone(r, reload) => {
+                match r {
+                    Ok(text) if !text.is_empty() => self.toast(text),
+                    Ok(_) => {}
+                    Err(e) => self.toast(e),
+                }
+                if reload {
+                    self.load_phone_files(self.files.path.clone());
+                }
+            }
             Ev::FoldersDone(r) => {
                 match r {
                     Ok(text) if !text.is_empty() => self.toast(text),
@@ -800,6 +845,7 @@ impl App {
             Tab::Qr => ("qr", self.qr.len()),
             Tab::Plugins => ("plugins", self.plugin_rows().len()),
             Tab::Folders => ("folders", self.folder_rows().len()),
+            Tab::Files => ("files", self.files.entries.len()),
             _ => return None,
         })
     }
@@ -834,6 +880,7 @@ impl App {
         let code = key.code;
         match self.tab {
             Tab::Folders => self.on_folders_key(code),
+            Tab::Files => self.on_files_key(code),
             Tab::Plugins if code == KeyCode::Enter => {
                 let Some(row) = self.plugin_rows().get(self.sel("plugins")).cloned() else {
                     return;
@@ -1080,6 +1127,27 @@ impl App {
                     .command(t("gui.hotspot.sent").into(), |d, peer| async move {
                         d.hotspot_send(&peer).await
                     }),
+                // Filtro por MAC: modo siguiente (sin filtro → negra → blanca).
+                KeyCode::Char('F') => {
+                    let next = match self.hotspot_acl.0.as_str() {
+                        "deny" => "allow",
+                        "allow" => "off",
+                        _ => "deny",
+                    };
+                    // Al momento: otra F antes de recargar sigue el ciclo.
+                    self.hotspot_acl.0 = next.to_string();
+                    self.spawn(move |d| async move {
+                        Ev::Done(
+                            d.hotspot_set_filter(next)
+                                .await
+                                .map(|_| t("gui.hotspot.filter_set").to_string())
+                                .map_err(err_text),
+                        )
+                    });
+                }
+                KeyCode::Char('B') => self.start_input(InputKind::HotspotBlock),
+                KeyCode::Char('K') => self.start_input(InputKind::HotspotAllow),
+                KeyCode::Char('X') => self.start_input(InputKind::HotspotUnlist),
                 _ => {}
             },
             Tab::Send => match code {
@@ -1293,9 +1361,57 @@ impl App {
         }
     }
 
+    /// Lo que se ve numerado en «Compartir internet»: los conectados y
+    /// luego los de la lista del filtro que no lo están. (MAC, nombre).
+    pub fn hotspot_items(&self) -> Vec<(String, String)> {
+        let mut items: Vec<(String, String)> = self
+            .hotspot_clients
+            .iter()
+            .map(|c| (c.0.clone(), c.2.clone()))
+            .collect();
+        let list = match self.hotspot_acl.0.as_str() {
+            "deny" => &self.hotspot_acl.1,
+            "allow" => &self.hotspot_acl.2,
+            _ => return items,
+        };
+        for (mac, label) in list {
+            if !items.iter().any(|i| &i.0 == mac) {
+                items.push((mac.clone(), label.clone()));
+            }
+        }
+        items
+    }
+
     fn submit(&mut self, kind: InputKind, text: String) {
         match kind {
             InputKind::Dial => self.dial(text),
+            InputKind::HotspotBlock | InputKind::HotspotAllow | InputKind::HotspotUnlist => {
+                // Un número de la lista o una MAC.
+                let mac = match text.trim().parse::<usize>() {
+                    Ok(n) if n >= 1 => match self.hotspot_items().get(n - 1) {
+                        Some(item) => item.0.clone(),
+                        None => return self.toast(t("tui.hotspot_no_item")),
+                    },
+                    _ => text.trim().to_string(),
+                };
+                self.spawn(move |d| async move {
+                    let r = match kind {
+                        InputKind::HotspotBlock => d
+                            .hotspot_block(&mac, "")
+                            .await
+                            .map(|_| t("gui.hotspot.blocked")),
+                        InputKind::HotspotAllow => d
+                            .hotspot_allow(&mac, "")
+                            .await
+                            .map(|_| t("gui.hotspot.allowed")),
+                        _ => d
+                            .hotspot_unlist(&mac)
+                            .await
+                            .map(|_| t("gui.hotspot.unlisted")),
+                    };
+                    Ev::Done(r.map(str::to_string).map_err(err_text))
+                });
+            }
             InputKind::HotspotSsid | InputKind::HotspotPassword => {
                 let (ssid, pass) = if kind == InputKind::HotspotSsid {
                     (text, self.hotspot.3.clone())
@@ -1331,6 +1447,8 @@ impl App {
                 });
             }
             InputKind::SharePath(rw) => self.submit_share(&text, rw),
+            InputKind::PhoneUpload => self.submit_phone_upload(&text),
+            InputKind::PhoneMkdir => self.submit_phone_mkdir(&text),
             InputKind::NewSync(peer, _) => self.submit_sync(peer, &text),
             InputKind::SendPathPc(peer, name) => {
                 let path = PathBuf::from(shellexpand_home(&text));

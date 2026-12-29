@@ -4,6 +4,32 @@ Todos los cambios notables de kushare (cliente de escritorio). Formato basado en
 [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/); versionado
 [SemVer](https://semver.org/lang/es/).
 
+## [0.11.0] - 2026-12-28
+
+### Añadido
+- **Compartir internet: dispositivos conectados y filtro por MAC.** Con la red encendida se ve quién está conectado: nombre (el de kushare si es un dispositivo emparejado, si no el que dio al pedir IP), IP, MAC, fabricante («MAC privada» si es aleatoria), señal y tiempo. Lista negra (entran todos menos los bloqueados) o lista blanca (solo entran los permitidos; al activarla se añaden los conectados), en caliente: bloquear a alguien conectado lo echa al momento. GUI (tarjeta *Compartir internet*), CLI (`kushare hotspot clients|filter|block|allow|unlist`) y TUI (`F`, `B`, `K`, `X`). Requiere el ayudante `kushare-hotspot` nuevo (viene en el paquete).
+- **Explorar los archivos del teléfono** desde el PC: listar el almacenamiento interno, descargar a Descargas, subir a la carpeta abierta y crear carpetas (no se puede borrar). GUI página *Archivos*, CLI `kushare phone-files <teléfono> [ls|get|put|mkdir]`, TUI pestaña *Archivos*, D-Bus `phone_files*`. Va cifrado por el enlace (Wi-Fi si hay red común, si no Bluetooth). Hay que activarlo en el teléfono (*Ajustes → Explorar archivos desde el PC*, apagado por defecto). Protocolo: `Feature` 73–77 (`FsListRequest/FsList/FsGet/FsMkdir/FsResult`) y `FileChunk.dest_dir`; el lado que comparte vive en `kushare-link::fs` (encerrado en la raíz, sin `..` ni enlaces que salgan).
+- CI con GitHub Actions: formato, clippy y tests, y que el crate de la app de Android siga compilando.
+
+### Seguridad
+- **El control desde el teléfono pide permiso.** La primera vez que un teléfono usa el touchpad, el teclado o la segunda pantalla en cada conexión, el PC pregunta con una notificación (*Permitir* hasta que se desconecte, *Permitir siempre*, *Rechazar*); hasta entonces no llega nada. Sin respuesta en 60 s se rechaza, y tras un rechazo no se vuelve a preguntar en 5 minutos. «Siempre» se guarda en `~/.config/kushare/screen.toml` (lista `remote`) y se retira con `kushare remote-forget <teléfono>`, con *Ajustes → Volver a preguntar* o al desemparejar (que también retira el «siempre» de la pantalla remota entre PCs). Bloquear el PC sigue sin pedir permiso, y la segunda pantalla ofrecida desde el PC cuenta como permitida. Antes bastaba con estar emparejado.
+
+### Cambiado
+- El envío de archivos por el enlace (`FileChunk`) vive ahora en `kushare-link::files`, compartido con la app de Android, que lo usa para *Compartir → Enviar al PC*.
+
+### Corregido
+- Segunda pantalla: al cerrar el daemon con la segunda pantalla abierta, el monitor virtual se quedaba en el escritorio; ahora se quita antes de salir.
+- Compartir internet: si al apagar el PC no se podía devolver la Wi-Fi a su antena (polkit ya cerrándose), el perfil se quedaba fijado a la otra antena para siempre; ahora se reintenta al arrancar.
+- Segunda pantalla: cuando el teléfono pierde algo y pide un fotograma clave, el PC reinicia el codificador (en Hyprland, sway y niri) y la imagen se recupera al momento, en vez de esperar hasta 2 s al siguiente.
+- Compartir internet: el cambio automático de antena prueba hasta tres (primero 5 GHz y las del mismo router), junta varios escaneos (cada uno ve solo parte de las antenas) y, si ninguna acepta al PC (redes en malla o con *band steering*), lo explica en vez de mostrar «The Wi-Fi network could not be found».
+- Las preguntas de permiso (pantalla remota y control) se cierran al responder: con algunos servidores de notificaciones, como mako, se quedaban abiertas.
+- Segunda pantalla en GNOME: ahora pasa por el portal del escritorio (`xdg-desktop-portal-gnome`, el mismo camino que KDE). La primera vez GNOME pregunta qué compartir y se recuerda. Las APIs directas de Mutter quedan de respaldo, con un límite de 5 s, porque GNOME puede no contestar a programas que no sean el portal. Probado en GNOME 48 (Debian 13).
+- El permiso del portal no se guardaba si `~/.config/kushare` aún no existía, y el diálogo salía cada vez.
+- Si el portal no encuentra el backend del escritorio, kushare deja de esperar a los 20 s en lugar de quedarse colgado.
+- Segunda pantalla y webcam más fluidas por Wi-Fi: las confirmaciones de fotogramas y los toques sobre el vídeo volvían por Bluetooth (unos 100 ms de ida y vuelta), lo que dejaba la segunda pantalla en unos 30 fps aunque el teléfono pidiera 60. Ahora van por el enlace de datos cuando está abierto: medido en Hyprland, de 20–27 a 51–55 fps. Requiere actualizar la app (el PC también, para los toques).
+- Segunda pantalla: tras un error, volver a lanzarla desde el PC se quedaba en el mensaje de error del teléfono; ahora reintenta. Y pedirla otra vez con el vídeo en marcha la cerraba (la sesión anterior, al terminar, cerraba también la nueva).
+- Los errores de `hyprctl` salían vacíos («hyprctl output create headless:»): ahora se ve el motivo.
+
 ## [0.10.0] - 2026-12-15
 
 ### Añadido

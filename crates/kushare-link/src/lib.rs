@@ -13,6 +13,8 @@
 //! [`LinkManager::accept`]) y la captura/visualización de notificaciones
 //! (vía [`LinkEvent`] y [`LinkManager::post_local_notification`]).
 
+pub mod files;
+pub mod fs;
 pub mod identity;
 pub mod manager;
 pub mod media;

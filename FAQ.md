@@ -293,10 +293,15 @@ llamada); con el teléfono y el PC en la misma Wi-Fi, a 48 kHz.
 Ejecuta `kushare doctor` (sección *Compartir internet*). Lo habitual:
 
 - **«la Wi-Fi del PC está en el canal N, donde esta tarjeta no puede emitir»**: la red del teléfono tiene que ir en el mismo canal que la del PC, y en ese la tarjeta no puede ser punto de acceso. Si tu red tiene otra antena en un canal válido, kushare se pasa sola a ella (ajuste `hotspot-auto-antenna`; si lo apagas, lo ofrece con «Usar la antena del canal…» en la GUI, `A` en la TUI o `kushare hotspot on --switch-antenna`): la Wi-Fi del PC se queda en ella mientras la red esté encendida y al apagarla vuelve a como estaba. Si no hay ninguna, conecta el PC a otra red o usa un adaptador Wi-Fi USB: con uno libre la red va entera en él, en su propio canal (`kushare hotspot adapter`).
+- **«Las otras antenas de tu red no aceptaron al PC»**: kushare probó a pasar la Wi-Fi del PC a otra antena de la misma red (hasta tres, primero las de 5 GHz) y ninguna contestó. Lo hacen las redes en malla o con *band steering*: cada equipo solo puede entrar por la antena que elige el router. Soluciones: en el router, pon el canal de 5 GHz en 149–161 (ahí casi todas las tarjetas pueden emitir y no hace falta cambiar de antena), conecta el PC a otra red, o usa un adaptador Wi-Fi USB.
 - **Con un adaptador USB, «no admite modo punto de acceso»**: `iw list` debe mostrar `AP` en *Supported interface modes*; si no, ese adaptador no sirve para la red (sí para conectarse).
 - **«se canceló la autorización»**: cerraste el diálogo de polkit. Vuelve a encenderla y escribe tu contraseña.
 - **Falta `hostapd` o el ayudante**: instala `hostapd` y reinstala el paquete de kushare.
 - **El teléfono se conecta y la Wi-Fi del PC se cae**: el teléfono usa la misma MAC que el PC (pasa si clonaste la MAC del teléfono en el PC para una red con registro). kushare rechaza a ese cliente; en el teléfono pon *Privacidad → MAC aleatoria* para esa red.
+
+## Hay un dispositivo que no conozco conectado a mi red
+
+En *Ajustes → Compartir internet* (o `kushare hotspot clients`, o la TUI en *Dispositivos*) se ve cada dispositivo conectado con su nombre, IP, MAC y fabricante. **Bloquear** lo echa al momento y ya no puede volver (lista negra; `kushare hotspot block <MAC>` o `B` en la TUI). Para que solo entren los tuyos, activa la **lista blanca** (`kushare hotspot filter allow`): al activarla se añaden los que ya estén conectados. Como una MAC se puede falsificar, cambia también la clave (*Generar clave*). Si sale «MAC privada», es un teléfono o PC con MAC aleatoria: no se sabe el fabricante, pero en esta red usa siempre la misma, así que el filtro sigue valiendo.
 
 ## Tengo dos adaptadores Bluetooth y kushare usa el que no quiero
 
@@ -319,6 +324,10 @@ conectado y la llamada se oye en el PC (*Escuchar aquí*), van como sonido. Si
 no los reconoce, márcalos en el teléfono.
 
 ## El touchpad del teléfono no mueve el ratón del PC
+
+La primera vez en cada conexión el PC pregunta con una notificación «<teléfono> quiere controlar este PC»: hasta
+que pulses *Permitir* no llega nada. Si la rechazaste, no vuelve a preguntar en 5 minutos (o usa
+`kushare remote-forget <teléfono>` para empezar de cero).
 
 `kushare doctor` lo dice en «Control remoto desde el teléfono». Casi siempre falta acceso a `/dev/uinput`: el
 paquete instala una regla udev, pero hace falta cerrar sesión y volver a entrar (o `sudo modprobe uinput` si el

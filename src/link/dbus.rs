@@ -193,6 +193,34 @@ impl DaemonApi {
         }
         Ok(id)
     }
+
+    /// Nombre de kushare del dispositivo emparejado que anunció `ip`.
+    fn kushare_name(&self, ip: &str) -> Option<String> {
+        let id = self.link.features.peer_at_ip(ip.parse().ok()?)?;
+        self.link
+            .manager
+            .peers()
+            .into_iter()
+            .find(|p| p.device_id == id)
+            .map(|p| p.device_name)
+    }
+
+    /// Nombre para guardar una MAC en una lista: el que se dé; si no, el de
+    /// kushare si es un dispositivo emparejado conectado a la red (si no,
+    /// el hotspot pone el del DHCP o el fabricante).
+    fn client_label(&self, mac: &str, label: &str) -> String {
+        if !label.trim().is_empty() {
+            return label.to_string();
+        }
+        let mac = super::hotspot_shared::normalize_mac(mac).unwrap_or_default();
+        self.link
+            .hotspot
+            .clients()
+            .into_iter()
+            .find(|c| c.mac == mac)
+            .and_then(|c| self.kushare_name(&c.ip))
+            .unwrap_or_default()
+    }
 }
 
 #[interface(name = "org.kushare.Daemon")]
@@ -444,10 +472,12 @@ impl DaemonApi {
         let usbnet = self.link.usbnet.clone();
         let plugins = self.link.plugins.clone();
         let mounts = self.link.mounts.clone();
+        let second_screen = self.link.second_screen.clone();
         tokio::spawn(async move {
             // Dejar que la respuesta D-Bus salga antes de terminar.
             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
             mounts.unmount_all();
+            second_screen.shutdown().await;
             usbnet.stop().await;
             plugins.stop_all().await;
             // La red compartida: que el ayudante la desmonte y quitar el
@@ -508,7 +538,18 @@ impl DaemonApi {
 
     fn unpair(&self, peer: &str) -> fdo::Result<()> {
         let id = self.link.resolve(peer).map_err(failed)?;
-        self.link.manager.unpair(&id).map_err(failed)
+        self.link.manager.unpair(&id).map_err(failed)?;
+        // Sus permisos permanentes se van con él.
+        let _ = self.link.remote_permission.forget(&id);
+        let _ = super::screen::set_always(&id, false);
+        Ok(())
+    }
+
+    /// Retira el permiso de un teléfono para controlar este PC (también
+    /// «Permitir siempre»): la próxima vez se vuelve a preguntar.
+    fn forget_remote_control(&self, peer: &str) -> fdo::Result<()> {
+        let id = self.link.resolve(peer).map_err(failed)?;
+        self.link.remote_permission.forget(&id).map_err(failed)
     }
 
     fn set_direction(&self, peer: &str, direction: &str, enabled: bool) -> fdo::Result<()> {
@@ -675,6 +716,75 @@ impl DaemonApi {
         self.link
             .hotspot
             .set_config(ssid, password)
+            .map_err(|e| fdo::Error::InvalidArgs(e.to_string()))
+    }
+
+    fn hotspot_clients(&self) -> Vec<kushare_dbus::HotspotClientRow> {
+        self.link
+            .hotspot
+            .clients()
+            .into_iter()
+            .map(|c| {
+                // ¿Es un dispositivo emparejado? (anunció esa IP por el enlace).
+                let kushare = self.kushare_name(&c.ip);
+                let is_kushare = kushare.is_some();
+                (
+                    c.mac,
+                    c.ip,
+                    kushare.unwrap_or(c.hostname),
+                    c.vendor,
+                    c.random,
+                    c.signal,
+                    c.connected_secs,
+                    c.list.to_string(),
+                    is_kushare,
+                )
+            })
+            .collect()
+    }
+
+    fn hotspot_acl(&self) -> kushare_dbus::HotspotAclRow {
+        let acl = self.link.hotspot.acl();
+        let pairs = |l: Vec<super::hotspot::AclEntry>| {
+            l.into_iter().map(|e| (e.mac, e.label)).collect::<Vec<_>>()
+        };
+        (
+            acl.mode.as_str().to_string(),
+            pairs(acl.deny),
+            pairs(acl.allow),
+        )
+    }
+
+    async fn hotspot_set_filter(&self, mode: &str) -> fdo::Result<()> {
+        let mode = super::hotspot_shared::AclMode::parse(mode).ok_or_else(|| {
+            fdo::Error::InvalidArgs(format!("modo no válido: {mode} (off, deny, allow)"))
+        })?;
+        self.link.hotspot.set_acl_mode(mode).await.map_err(failed)
+    }
+
+    async fn hotspot_block(&self, mac: &str, label: &str) -> fdo::Result<()> {
+        let label = self.client_label(mac, label);
+        self.link
+            .hotspot
+            .block(mac, &label)
+            .await
+            .map_err(|e| fdo::Error::InvalidArgs(e.to_string()))
+    }
+
+    async fn hotspot_allow(&self, mac: &str, label: &str) -> fdo::Result<()> {
+        let label = self.client_label(mac, label);
+        self.link
+            .hotspot
+            .allow(mac, &label)
+            .await
+            .map_err(|e| fdo::Error::InvalidArgs(e.to_string()))
+    }
+
+    async fn hotspot_unlist(&self, mac: &str) -> fdo::Result<()> {
+        self.link
+            .hotspot
+            .unlist(mac)
+            .await
             .map_err(|e| fdo::Error::InvalidArgs(e.to_string()))
     }
 
@@ -1081,6 +1191,66 @@ impl DaemonApi {
                 )
             })
             .collect())
+    }
+
+    async fn phone_files(&self, peer: &str, path: &str) -> fdo::Result<Vec<kushare_dbus::FsRow>> {
+        let id = self.link.resolve_phone(peer).map_err(failed)?;
+        let entries = self
+            .link
+            .features
+            .phone_fs_list(&id, path)
+            .await
+            .map_err(failed)?;
+        Ok(entries
+            .into_iter()
+            .map(|e| (e.name, e.dir, e.size, e.modified_ms))
+            .collect())
+    }
+
+    fn phone_files_get(&self, peer: &str, paths: Vec<String>) -> fdo::Result<()> {
+        let id = self.link.resolve_phone(peer).map_err(failed)?;
+        if paths.is_empty() {
+            return Err(fdo::Error::Failed("no hay archivos que descargar".into()));
+        }
+        let link = self.link.clone();
+        tokio::spawn(async move {
+            let name = match paths.as_slice() {
+                [one] => one.rsplit('/').next().unwrap_or(one).to_string(),
+                many => format!("{} archivos", many.len()),
+            };
+            if let Err(err) = link.features.phone_fs_get(&id, paths).await {
+                tracing::warn!(?err, "falló la descarga del explorador");
+                link.files.report_failure(&id, &name, &format!("{err:#}"));
+            }
+        });
+        Ok(())
+    }
+
+    fn phone_files_put(&self, peer: &str, paths: Vec<String>, dest_dir: &str) -> fdo::Result<()> {
+        let id = self.link.resolve_phone(peer).map_err(failed)?;
+        let dest = kushare_link::fs::normalize(dest_dir).map_err(failed)?;
+        // "" significaría «Descargas»: la raíz se pide como ".".
+        let dest = match dest.to_string_lossy().into_owned() {
+            d if d.is_empty() => ".".to_string(),
+            d => d,
+        };
+        self.link
+            .files
+            .send_to(
+                &id,
+                paths.into_iter().map(std::path::PathBuf::from).collect(),
+                dest,
+            )
+            .map_err(failed)
+    }
+
+    async fn phone_files_mkdir(&self, peer: &str, path: &str) -> fdo::Result<()> {
+        let id = self.link.resolve_phone(peer).map_err(failed)?;
+        self.link
+            .features
+            .phone_fs_mkdir(&id, path)
+            .await
+            .map_err(failed)
     }
 
     async fn send_sms(&self, peer: &str, address: &str, body: &str) -> fdo::Result<()> {
