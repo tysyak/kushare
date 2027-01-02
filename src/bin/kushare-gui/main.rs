@@ -35,6 +35,9 @@ mod style;
 mod viewer;
 mod welcome;
 
+/// Lo propio de Linux (segunda pantalla, webcam/micrófono virtuales,
+/// compartir internet, carpetas por sshfs…) se oculta en Windows y macOS.
+const LINUX: bool = cfg!(target_os = "linux");
 use daemon::{Event, Peer, Snapshot};
 use iced::font::Weight;
 use iced::widget::{
@@ -1806,8 +1809,8 @@ impl App {
         if self.local_plugins().next().is_none() {
             items.retain(|(_, _, s)| *s != Screen::Plugins);
         }
-        // Solo con otro PC emparejado.
-        if self.pc_peers().is_empty() {
+        // Solo con otro PC emparejado (y en Linux: sshfs, rsync y bubblewrap).
+        if !LINUX || self.pc_peers().is_empty() {
             items.retain(|(_, _, s)| *s != Screen::Folders);
         }
         items

@@ -36,6 +36,8 @@ pub fn apply(setting: &str) {
 
 /// Para procesos que no son el daemon (CLI, GUI): lee el ajuste de
 /// `~/.config/kushare/daemon.toml` y lo aplica.
+// Solo lo usa `kushare doctor`, y fuera de Linux no mira el Bluetooth (aún).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn apply_from_config() {
     if let Some(dirs) = directories::ProjectDirs::from("", "", "kushare") {
         let settings = super::settings::SettingsStore::open(dirs.config_dir());

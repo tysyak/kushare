@@ -297,14 +297,9 @@ impl App {
             ))
             .on_press(msg)
         };
-        col = col.push(
-            row![
-                quick(
-                    Icon::QrCode,
-                    t("gui.panel.scan_qr"),
-                    false,
-                    Message::Camera(camera::Msg::Scan)
-                ),
+        // Webcam y micrófono virtuales: solo en Linux (v4l2/PipeWire).
+        let virtual_devices: Vec<Element<'_, Message>> = if LINUX {
+            vec![
                 quick(
                     Icon::Camera,
                     t("gui.panel.webcam"),
@@ -313,8 +308,9 @@ impl App {
                         Message::Camera(camera::Msg::Stop)
                     } else {
                         Message::Navigate(Screen::Camera)
-                    }
-                ),
+                    },
+                )
+                .into(),
                 quick(
                     Icon::Mic,
                     t("gui.panel.mic"),
@@ -323,9 +319,21 @@ impl App {
                         Message::Camera(camera::Msg::MicStop)
                     } else {
                         Message::Camera(camera::Msg::MicStart)
-                    }
-                ),
+                    },
+                )
+                .into(),
             ]
+        } else {
+            Vec::new()
+        };
+        col = col.push(
+            row![quick(
+                Icon::QrCode,
+                t("gui.panel.scan_qr"),
+                false,
+                Message::Camera(camera::Msg::Scan)
+            )]
+            .extend(virtual_devices)
             .spacing(6),
         );
 

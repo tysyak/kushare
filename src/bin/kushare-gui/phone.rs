@@ -219,16 +219,18 @@ impl App {
         let mut body = column![header].spacing(14);
         // Pantalla del teléfono, segunda pantalla y bloquear.
         let screens = self.second_screen.contains(&p.id);
-        body = body.push(
-            row![
+        // Ver la pantalla y segunda pantalla: GStreamer y Wayland, solo Linux.
+        let screen_buttons: Vec<Element<'_, Message>> = if LINUX {
+            vec![
                 button(labeled(
                     Icon::OpenInNew,
                     t("gui.phone.view_screen"),
-                    c.on_secondary_container
+                    c.on_secondary_container,
                 ))
                 .padding(Padding::from([8, 14]))
                 .style(style::button(c, ButtonKind::Tonal))
-                .on_press(Message::OpenPhoneScreen(p.id.clone())),
+                .on_press(Message::OpenPhoneScreen(p.id.clone()))
+                .into(),
                 button(labeled(
                     Icon::Laptop,
                     if screens {
@@ -236,22 +238,30 @@ impl App {
                     } else {
                         t("gui.phone.second_screen")
                     },
-                    c.on_secondary_container
+                    c.on_secondary_container,
                 ))
                 .padding(Padding::from([8, 14]))
                 .style(style::button(c, ButtonKind::Tonal))
-                .on_press(Message::SecondScreen(p.id.clone(), !screens)),
-                button(labeled(
-                    Icon::Power,
-                    t("gui.phone.lock"),
-                    c.on_secondary_container
-                ))
-                .padding(Padding::from([8, 14]))
-                .style(style::button(c, ButtonKind::Tonal))
-                .on_press(Message::LockDevice(p.id.clone())),
+                .on_press(Message::SecondScreen(p.id.clone(), !screens))
+                .into(),
             ]
-            .spacing(10)
-            .wrap(),
+        } else {
+            Vec::new()
+        };
+        body = body.push(
+            iced::widget::Row::with_children(screen_buttons)
+                .push(
+                    button(labeled(
+                        Icon::Power,
+                        t("gui.phone.lock"),
+                        c.on_secondary_container,
+                    ))
+                    .padding(Padding::from([8, 14]))
+                    .style(style::button(c, ButtonKind::Tonal))
+                    .on_press(Message::LockDevice(p.id.clone())),
+                )
+                .spacing(10)
+                .wrap(),
         );
 
         // Llamada en curso.

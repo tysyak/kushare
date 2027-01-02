@@ -268,84 +268,97 @@ impl App {
         );
         theme_card = theme_card.push(lang_seg);
 
-        let features_card = column![
-            self.switch_row(
-                c,
-                t("gui.settings.hybrid"),
-                Some(t("gui.settings.hybrid_detail")),
-                self.setting("hybrid"),
-                |on| Message::SetSetting("hybrid".into(), on),
-            ),
-            self.switch_row(
-                c,
-                t("gui.settings.dynamic_lock"),
-                Some(t("gui.settings.dynamic_lock_detail")),
-                self.setting("dynamic-lock"),
-                |on| Message::SetSetting("dynamic-lock".into(), on),
-            ),
-            self.bt_adapter_row(c),
-            self.switch_row(
-                c,
-                t("gui.settings.remote_input"),
-                Some(t("gui.settings.remote_input_detail")),
-                self.setting("remote-input"),
-                |on| Message::SetSetting("remote-input".into(), on),
-            ),
-            row![
-                text(t("gui.settings.remote_forget_detail"))
-                    .size(13)
-                    .color(c.on_surface_variant)
-                    .width(Length::Fill),
-                button(text(t("gui.settings.remote_forget")).size(14))
-                    .padding(Padding::from([7, 14]))
-                    .style(style::button(c, ButtonKind::Tonal))
-                    .on_press(Message::ForgetRemoteControl),
+        // Bloqueo dinámico (loginctl), adaptador Bluetooth y control desde el
+        // teléfono (uinput / Wayland) solo existen en Linux por ahora.
+        let linux_rows: Vec<Element<'_, Message>> = if LINUX {
+            vec![
+                self.switch_row(
+                    c,
+                    t("gui.settings.dynamic_lock"),
+                    Some(t("gui.settings.dynamic_lock_detail")),
+                    self.setting("dynamic-lock"),
+                    |on| Message::SetSetting("dynamic-lock".into(), on),
+                ),
+                self.bt_adapter_row(c),
+                self.switch_row(
+                    c,
+                    t("gui.settings.remote_input"),
+                    Some(t("gui.settings.remote_input_detail")),
+                    self.setting("remote-input"),
+                    |on| Message::SetSetting("remote-input".into(), on),
+                ),
+                row![
+                    text(t("gui.settings.remote_forget_detail"))
+                        .size(13)
+                        .color(c.on_surface_variant)
+                        .width(Length::Fill),
+                    button(text(t("gui.settings.remote_forget")).size(14))
+                        .padding(Padding::from([7, 14]))
+                        .style(style::button(c, ButtonKind::Tonal))
+                        .on_press(Message::ForgetRemoteControl),
+                ]
+                .spacing(12)
+                .align_y(Alignment::Center)
+                .into(),
             ]
-            .spacing(12)
-            .align_y(Alignment::Center),
-            self.switch_row(
-                c,
-                t("gui.settings.phone_mpris"),
-                Some(t("gui.settings.phone_mpris_detail")),
-                self.setting("phone-mpris"),
-                |on| Message::SetSetting("phone-mpris".into(), on),
-            ),
-            self.switch_row(
-                c,
-                t("gui.settings.prefetch"),
-                Some(t("gui.settings.prefetch_detail")),
-                self.setting("photo-prefetch"),
-                |on| Message::SetSetting("photo-prefetch".into(), on),
-            ),
-            self.switch_row(
-                c,
-                t("gui.clip.sync"),
-                Some(t("gui.clip.sync_detail")),
-                self.setting("clipboard-sync"),
-                |on| Message::SetSetting("clipboard-sync".into(), on),
-            ),
-            self.switch_row(
-                c,
-                t("gui.settings.photo_notify"),
-                Some(t("gui.settings.photo_notify_detail")),
-                self.setting("photo-notify"),
-                |on| Message::SetSetting("photo-notify".into(), on),
-            ),
-            self.switch_row(
-                c,
-                t("gui.settings.receive_confirm"),
-                Some(t("gui.settings.receive_confirm_detail")),
-                self.setting("receive-confirm"),
-                |on| Message::SetSetting("receive-confirm".into(), on),
-            ),
-            self.switch_row(
-                c,
-                t("gui.settings.update_check"),
-                Some(t("gui.settings.update_check_detail")),
-                self.setting("update-check"),
-                |on| Message::SetSetting("update-check".into(), on),
-            ),
-        ]
+        } else {
+            Vec::new()
+        };
+        let features_card = column![self.switch_row(
+            c,
+            t("gui.settings.hybrid"),
+            Some(t("gui.settings.hybrid_detail")),
+            self.setting("hybrid"),
+            |on| Message::SetSetting("hybrid".into(), on),
+        )]
+        .extend(linux_rows)
+        .push(
+            column![
+                self.switch_row(
+                    c,
+                    t("gui.settings.phone_mpris"),
+                    Some(t("gui.settings.phone_mpris_detail")),
+                    self.setting("phone-mpris"),
+                    |on| Message::SetSetting("phone-mpris".into(), on),
+                ),
+                self.switch_row(
+                    c,
+                    t("gui.settings.prefetch"),
+                    Some(t("gui.settings.prefetch_detail")),
+                    self.setting("photo-prefetch"),
+                    |on| Message::SetSetting("photo-prefetch".into(), on),
+                ),
+                self.switch_row(
+                    c,
+                    t("gui.clip.sync"),
+                    Some(t("gui.clip.sync_detail")),
+                    self.setting("clipboard-sync"),
+                    |on| Message::SetSetting("clipboard-sync".into(), on),
+                ),
+                self.switch_row(
+                    c,
+                    t("gui.settings.photo_notify"),
+                    Some(t("gui.settings.photo_notify_detail")),
+                    self.setting("photo-notify"),
+                    |on| Message::SetSetting("photo-notify".into(), on),
+                ),
+                self.switch_row(
+                    c,
+                    t("gui.settings.receive_confirm"),
+                    Some(t("gui.settings.receive_confirm_detail")),
+                    self.setting("receive-confirm"),
+                    |on| Message::SetSetting("receive-confirm".into(), on),
+                ),
+                self.switch_row(
+                    c,
+                    t("gui.settings.update_check"),
+                    Some(t("gui.settings.update_check_detail")),
+                    self.setting("update-check"),
+                    |on| Message::SetSetting("update-check".into(), on),
+                ),
+            ]
+            .spacing(6),
+        )
         .spacing(6);
 
         column![
@@ -365,69 +378,85 @@ impl App {
                 .padding(22)
                 .width(Length::Fill)
                 .style(style::card(c.container_high, c.on_surface, Shape::List)),
-            self.section(c, t("gui.hotspot.section")),
-            container(self.hotspot_card(c))
-                .padding(22)
-                .width(Length::Fill)
-                .style(style::card(c.container_high, c.on_surface, Shape::List)),
-            self.section(c, t("gui.update.title")),
-            container(self.update_card(c))
+        ]
+        // Compartir internet (hostapd, NetworkManager) solo existe en Linux.
+        .extend(
+            LINUX
+                .then(|| -> [Element<'_, Message>; 2] {
+                    [
+                        self.section(c, t("gui.hotspot.section")),
+                        container(self.hotspot_card(c))
+                            .padding(22)
+                            .width(Length::Fill)
+                            .style(style::card(c.container_high, c.on_surface, Shape::List))
+                            .into(),
+                    ]
+                })
+                .into_iter()
+                .flatten(),
+        )
+        .push(
+            column![
+                self.section(c, t("gui.update.title")),
+                container(self.update_card(c))
+                    .padding(20)
+                    .width(Length::Fill)
+                    .style(style::card(c.container_high, c.on_surface, Shape::List)),
+                self.section(c, t("gui.settings.diagnostics")),
+                container(
+                    row![
+                        shape_icon(
+                            Icon::Search,
+                            Blob::Cookie6,
+                            c.tertiary,
+                            c.on_tertiary,
+                            48.0,
+                            0.0
+                        ),
+                        column![
+                            text(t("gui.settings.check")).size(17).font(SEMIBOLD),
+                            text(if self.snapshot.link_port != 0 {
+                                tf(
+                                    "gui.settings.doctor_port",
+                                    &[("port", &self.snapshot.link_port)],
+                                )
+                            } else {
+                                t("gui.settings.check_detail").to_string()
+                            })
+                            .size(13)
+                            .color(c.on_surface_variant),
+                        ]
+                        .width(Length::Fill),
+                        button(labeled(
+                            Icon::Health,
+                            t("gui.settings.diagnose"),
+                            c.on_secondary_container
+                        ))
+                        .padding(Padding::from([10, 22]))
+                        .style(style::button(c, ButtonKind::Tonal))
+                        .on_press(Message::RunDoctor(false)),
+                    ]
+                    .spacing(16)
+                    .align_y(Alignment::Center),
+                )
                 .padding(20)
                 .width(Length::Fill)
                 .style(style::card(c.container_high, c.on_surface, Shape::List)),
-            self.section(c, t("gui.settings.diagnostics")),
-            container(
-                row![
-                    shape_icon(
-                        Icon::Search,
-                        Blob::Cookie6,
-                        c.tertiary,
-                        c.on_tertiary,
-                        48.0,
-                        0.0
+                self.section(c, t("gui.settings.about")),
+                container(column![
+                    info(t("gui.settings.name"), self.snapshot.device_name.clone()),
+                    info(t("gui.settings.id"), self.snapshot.device_id.clone()),
+                    info(
+                        t("gui.settings.version"),
+                        env!("CARGO_PKG_VERSION").to_string()
                     ),
-                    column![
-                        text(t("gui.settings.check")).size(17).font(SEMIBOLD),
-                        text(if self.snapshot.link_port != 0 {
-                            tf(
-                                "gui.settings.doctor_port",
-                                &[("port", &self.snapshot.link_port)],
-                            )
-                        } else {
-                            t("gui.settings.check_detail").to_string()
-                        })
-                        .size(13)
-                        .color(c.on_surface_variant),
-                    ]
-                    .width(Length::Fill),
-                    button(labeled(
-                        Icon::Health,
-                        t("gui.settings.diagnose"),
-                        c.on_secondary_container
-                    ))
-                    .padding(Padding::from([10, 22]))
-                    .style(style::button(c, ButtonKind::Tonal))
-                    .on_press(Message::RunDoctor(false)),
-                ]
-                .spacing(16)
-                .align_y(Alignment::Center),
-            )
-            .padding(20)
-            .width(Length::Fill)
-            .style(style::card(c.container_high, c.on_surface, Shape::List)),
-            self.section(c, t("gui.settings.about")),
-            container(column![
-                info(t("gui.settings.name"), self.snapshot.device_name.clone()),
-                info(t("gui.settings.id"), self.snapshot.device_id.clone()),
-                info(
-                    t("gui.settings.version"),
-                    env!("CARGO_PKG_VERSION").to_string()
-                ),
-            ])
-            .padding(22)
-            .width(Length::Fill)
-            .style(style::card(c.container_high, c.on_surface, Shape::List)),
-        ]
+                ])
+                .padding(22)
+                .width(Length::Fill)
+                .style(style::card(c.container_high, c.on_surface, Shape::List)),
+            ]
+            .spacing(14),
+        )
         .spacing(14)
         .into()
     }

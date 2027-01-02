@@ -93,7 +93,11 @@ pub async fn run_doctor(pcs_only: bool) -> anyhow::Result<()> {
         }
         Err(_) => {
             r.line(Level::Warn, "el daemon no está corriendo");
-            r.fix("systemctl --user enable --now kushare   (o lanza `kushare`)");
+            if cfg!(target_os = "linux") {
+                r.fix("systemctl --user enable --now kushare   (o lanza `kushare`)");
+            } else {
+                r.fix("abre kushare-gui (arranca el servicio) o lanza `kushare`");
+            }
             match std::net::TcpListener::bind(("0.0.0.0", LINK_PORT)) {
                 Ok(_) => r.line(Level::Ok, format!("el puerto {LINK_PORT}/tcp está libre")),
                 Err(_) => {
@@ -109,36 +113,32 @@ pub async fn run_doctor(pcs_only: bool) -> anyhow::Result<()> {
 
     // --- Red ----------------------------------------------------------------
     r.section("Red");
-    let interfaces: Vec<(String, String)> = run("ip", &["-4", "-br", "addr"])
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|l| {
-            let mut parts = l.split_whitespace();
-            let name = parts.next()?.to_string();
-            let state = parts.next()?;
-            let addr = parts.next()?.to_string();
-            (name != "lo" && state != "DOWN").then_some((name, addr))
-        })
-        .collect();
-    let default_iface = run("ip", &["route", "show", "default"]).and_then(|s| {
-        s.split_whitespace()
-            .skip_while(|w| *w != "dev")
-            .nth(1)
-            .map(str::to_string)
-    });
-    for (name, addr) in &interfaces {
-        let mark = if Some(name) == default_iface.as_ref() {
-            " (ruta por defecto)"
-        } else {
-            ""
-        };
-        r.line(Level::Info, format!("{name}: {addr}{mark}"));
+    #[cfg(target_os = "linux")]
+    let interfaces = linux_interfaces(&mut r);
+    #[cfg(not(target_os = "linux"))]
+    for iface in if_addrs::get_if_addrs().unwrap_or_default() {
+        if !iface.is_loopback() && iface.ip().is_ipv4() {
+            r.line(Level::Info, format!("{}: {}", iface.name, iface.ip()));
+        }
     }
     r.line(
         Level::Info,
         "si el teléfono y el PC no se ven ni con `ping`, la red aísla a los clientes: empareja por Bluetooth (ver FAQ)",
     );
 
+    #[cfg(target_os = "linux")]
+    linux_sections(&mut r, port, &interfaces).await;
+    #[cfg(not(target_os = "linux"))]
+    other_os_sections(&mut r, port);
+
+    pcs_section(&mut r).await;
+    finish(r)
+}
+
+/// Lo propio de Linux: firewalld/ufw, BlueZ, servidor de notificaciones,
+/// v4l2loopback/PipeWire, uinput, pantallas y compartir internet.
+#[cfg(target_os = "linux")]
+async fn linux_sections(r: &mut Report, port: u16, interfaces: &[(String, String)]) {
     // --- Firewall -------------------------------------------------------------
     r.section("Firewall");
     let port_rule = format!("{port}/tcp");
@@ -556,9 +556,80 @@ pub async fn run_doctor(pcs_only: bool) -> anyhow::Result<()> {
             ),
         }
     }
+}
 
-    pcs_section(&mut r).await;
-    finish(r)
+/// Windows y macOS: lo que hay (y lo que aún no) y cómo abrir la red.
+#[cfg(not(target_os = "linux"))]
+fn other_os_sections(r: &mut Report, port: u16) {
+    r.section("Firewall");
+    if cfg!(windows) {
+        r.line(
+            Level::Info,
+            "Windows pregunta la primera vez si kushare puede usar la red: acepta en redes privadas",
+        );
+        r.line(
+            Level::Info,
+            format!("si el teléfono u otro PC no conecta, abre el puerto {port}/tcp (en una consola de administrador):"),
+        );
+        r.fix(format!(
+            "netsh advfirewall firewall add rule name=kushare dir=in action=allow protocol=TCP localport={port} profile=private"
+        ));
+    } else {
+        r.line(
+            Level::Info,
+            "si el cortafuegos de macOS está activo, permite «kushare» en Ajustes del Sistema → Red → Cortafuegos",
+        );
+    }
+
+    r.section("Notificaciones");
+    if cfg!(windows) {
+        r.line(
+            Level::Ok,
+            "notificaciones de Windows con botones y respuesta",
+        );
+    } else {
+        r.line(
+            Level::Info,
+            "las notificaciones nativas de macOS aún no están: solo se registran",
+        );
+    }
+
+    r.section("Aún no disponible en este sistema");
+    r.line(
+        Level::Info,
+        "Bluetooth, segunda pantalla, webcam y micrófono virtuales, control remoto y compartir internet",
+    );
+}
+
+/// Interfaces IPv4 activas según `ip -br`, marcando la de la ruta por defecto.
+#[cfg(target_os = "linux")]
+fn linux_interfaces(r: &mut Report) -> Vec<(String, String)> {
+    let interfaces: Vec<(String, String)> = run("ip", &["-4", "-br", "addr"])
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| {
+            let mut parts = l.split_whitespace();
+            let name = parts.next()?.to_string();
+            let state = parts.next()?;
+            let addr = parts.next()?.to_string();
+            (name != "lo" && state != "DOWN").then_some((name, addr))
+        })
+        .collect();
+    let default_iface = run("ip", &["route", "show", "default"]).and_then(|s| {
+        s.split_whitespace()
+            .skip_while(|w| *w != "dev")
+            .nth(1)
+            .map(str::to_string)
+    });
+    for (name, addr) in &interfaces {
+        let mark = if Some(name) == default_iface.as_ref() {
+            " (ruta por defecto)"
+        } else {
+            ""
+        };
+        r.line(Level::Info, format!("{name}: {addr}{mark}"));
+    }
+    interfaces
 }
 
 fn finish(mut r: Report) -> anyhow::Result<()> {
@@ -566,10 +637,12 @@ fn finish(mut r: Report) -> anyhow::Result<()> {
     r.lines.push(if r.problems == 0 {
         "Todo en orden.".to_string()
     } else {
-        format!(
-            "{} aviso(s). Más ayuda: FAQ.md (/usr/share/doc/kushare/FAQ.md)",
-            r.problems
-        )
+        let faq = if cfg!(target_os = "linux") {
+            "/usr/share/doc/kushare/FAQ.md"
+        } else {
+            "https://github.com/tysyak/kushare/blob/main/FAQ.md"
+        };
+        format!("{} aviso(s). Más ayuda: FAQ.md ({faq})", r.problems)
     });
     println!("{}", r.lines.join("\n"));
     Ok(())
