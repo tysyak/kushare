@@ -98,10 +98,12 @@ pub struct DeviceEntry {
 
 /// Icono de bandeja ya registrado; se mantiene vivo mientras este valor no
 /// se destruya (al hacerlo, `tray-icon` retira el icono).
+#[cfg(target_os = "linux")]
 pub struct Tray {
     _icon: TrayIcon,
 }
 
+#[cfg(target_os = "linux")]
 impl Tray {
     /// Crea el icono de bandeja con su menú contextual ("Enviar archivo" /
     /// "Hacer visible" / t("tray.quit"), tal como pide CLAUDE.md) y empieza a
@@ -114,17 +116,7 @@ impl Tray {
             .with_icon(icon)
             .with_tooltip("kushare")
             .build()?;
-
-        MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
-            let Some(command) = command_for(event.id()) else {
-                return;
-            };
-            // `try_send`: el canal de comandos del tray es pequeño y no
-            // debería llenarse en uso normal; si lo hace, se descarta el
-            // clic en vez de bloquear este callback síncrono de D-Bus.
-            let _ = cmd_tx.try_send(command);
-        }));
-
+        forward_menu_events(cmd_tx);
         Ok(Self { _icon: tray_icon })
     }
 
@@ -147,6 +139,163 @@ impl Tray {
             .set_menu(Some(Box::new(build_menu(paired, discovered, scanning)?)));
         Ok(())
     }
+}
+
+/// Reenvía los clics del menú como [`TrayCommand`].
+fn forward_menu_events(cmd_tx: mpsc::Sender<TrayCommand>) {
+    MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+        let Some(command) = command_for(event.id()) else {
+            return;
+        };
+        // `try_send`: el canal de comandos del tray es pequeño y no
+        // debería llenarse en uso normal; si lo hace, se descarta el
+        // clic en vez de bloquear este callback síncrono.
+        let _ = cmd_tx.try_send(command);
+    }));
+}
+
+// --- Windows y macOS ------------------------------------------------------
+//
+// El icono tiene que vivir en el hilo principal, con su bucle de eventos
+// (mensajes de Win32 / NSApplication). El daemon corre en otro hilo y le
+// manda órdenes por un `EventLoopProxy` de winit: [`run_event_loop`] es lo
+// que ejecuta el hilo principal.
+
+/// Orden para el hilo del icono.
+#[cfg(not(target_os = "linux"))]
+pub enum TrayOp {
+    Create {
+        icon: Icon,
+        cmd_tx: mpsc::Sender<TrayCommand>,
+    },
+    Tooltip(String),
+    Devices(Vec<DeviceEntry>, Vec<(String, String)>, bool),
+    Exit,
+}
+
+#[cfg(not(target_os = "linux"))]
+static PROXY: std::sync::OnceLock<winit::event_loop::EventLoopProxy<TrayOp>> =
+    std::sync::OnceLock::new();
+
+#[cfg(not(target_os = "linux"))]
+fn send_op(op: TrayOp) -> anyhow::Result<()> {
+    PROXY
+        .get()
+        .ok_or_else(|| anyhow::anyhow!("sin bucle de eventos para la bandeja"))?
+        .send_event(op)
+        .map_err(|_| anyhow::anyhow!("el bucle de eventos de la bandeja terminó"))
+}
+
+/// El icono de bandeja visto desde el daemon (vive en el hilo principal).
+#[cfg(not(target_os = "linux"))]
+pub struct Tray {
+    _private: (),
+}
+
+#[cfg(not(target_os = "linux"))]
+impl Tray {
+    pub fn new(icon: Icon, cmd_tx: mpsc::Sender<TrayCommand>) -> anyhow::Result<Self> {
+        send_op(TrayOp::Create { icon, cmd_tx })?;
+        Ok(Self { _private: () })
+    }
+
+    pub fn set_tooltip(&self, text: &str) -> anyhow::Result<()> {
+        send_op(TrayOp::Tooltip(text.to_string()))
+    }
+
+    pub fn set_devices(
+        &self,
+        paired: &[DeviceEntry],
+        discovered: &[(String, String)],
+        scanning: bool,
+    ) -> anyhow::Result<()> {
+        send_op(TrayOp::Devices(
+            paired.to_vec(),
+            discovered.to_vec(),
+            scanning,
+        ))
+    }
+}
+
+/// Avisa al bucle de eventos de que el daemon terminó.
+#[cfg(not(target_os = "linux"))]
+pub fn exit_event_loop() {
+    let _ = send_op(TrayOp::Exit);
+}
+
+/// Bucle de eventos del icono: lo corre el hilo principal mientras el daemon
+/// trabaja en otro. `started` se llama cuando ya se pueden crear iconos (ahí
+/// se lanza el daemon). Vuelve tras [`exit_event_loop`]; si no hay bucle
+/// posible, devuelve el error sin llamar a `started`.
+#[cfg(not(target_os = "linux"))]
+pub fn run_event_loop(started: impl FnOnce()) -> anyhow::Result<()> {
+    use winit::application::ApplicationHandler;
+    use winit::event::WindowEvent;
+    use winit::event_loop::{ActiveEventLoop, EventLoop};
+    use winit::window::WindowId;
+
+    struct App {
+        icon: Option<TrayIcon>,
+    }
+
+    impl ApplicationHandler<TrayOp> for App {
+        fn resumed(&mut self, _event_loop: &ActiveEventLoop) {}
+
+        fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, _: WindowEvent) {}
+
+        fn user_event(&mut self, event_loop: &ActiveEventLoop, op: TrayOp) {
+            let result: anyhow::Result<()> = (|| {
+                match op {
+                    TrayOp::Create { icon, cmd_tx } => {
+                        let menu = build_menu(&[], &[], false)?;
+                        self.icon = Some(
+                            TrayIconBuilder::new()
+                                .with_menu(Box::new(menu))
+                                .with_icon(icon)
+                                .with_tooltip("kushare")
+                                .build()?,
+                        );
+                        forward_menu_events(cmd_tx);
+                    }
+                    TrayOp::Tooltip(text) => {
+                        if let Some(icon) = &self.icon {
+                            icon.set_tooltip(Some(text))?;
+                        }
+                    }
+                    TrayOp::Devices(paired, discovered, scanning) => {
+                        if let Some(icon) = &self.icon {
+                            icon.set_menu(Some(Box::new(build_menu(
+                                &paired,
+                                &discovered,
+                                scanning,
+                            )?)));
+                        }
+                    }
+                    TrayOp::Exit => {
+                        self.icon = None;
+                        event_loop.exit();
+                    }
+                }
+                Ok(())
+            })();
+            if let Err(err) = result {
+                tracing::warn!(%err, "bandeja");
+            }
+        }
+    }
+
+    let mut builder = EventLoop::<TrayOp>::with_user_event();
+    // macOS: sin icono en el Dock, solo en la barra de menús.
+    #[cfg(target_os = "macos")]
+    {
+        use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
+        builder.with_activation_policy(ActivationPolicy::Accessory);
+    }
+    let event_loop = builder.build()?;
+    let _ = PROXY.set(event_loop.create_proxy());
+    started();
+    event_loop.run_app(&mut App { icon: None })?;
+    Ok(())
 }
 
 fn build_menu(

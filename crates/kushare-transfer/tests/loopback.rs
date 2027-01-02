@@ -17,7 +17,10 @@ async fn send_file_loopback_end_to_end() {
     let receiver = Receiver::bind(0, download_dir.path().to_path_buf(), rx_events_tx)
         .await
         .expect("bind receiver");
-    let addr = receiver.local_addr().expect("local_addr");
+    // El receptor escucha en 0.0.0.0; Windows no deja conectar a esa
+    // dirección (Linux la toma como localhost).
+    let port = receiver.local_addr().expect("local_addr").port();
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
 
     tokio::spawn(receiver.run());
 

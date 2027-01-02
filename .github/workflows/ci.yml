@@ -1,6 +1,6 @@
 # Comprobaciones en cada push y pull request: formato, clippy y tests del
-# workspace, y que el crate de la app de Android (kushare-android/rust, que
-# usa los crates de aquí por ruta) siga compilando.
+# workspace en Linux, Windows y macOS, y que el crate de la app de Android
+# (kushare-android/rust, que usa los crates de aquí por ruta) siga compilando.
 name: CI
 
 on:
@@ -24,7 +24,7 @@ jobs:
     name: fmt · clippy · tests
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Dependencias del sistema
         run: |
           sudo apt-get update
@@ -38,15 +38,32 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
 
+  # Windows y macOS: el mismo workspace (lo propio de Linux va con cfg).
+  other-os:
+    name: clippy · tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+
   android-crate:
     name: crate de Android (kushare_mobile)
     runs-on: ubuntu-24.04
     steps:
       # Los dos repos uno al lado del otro: kushare-android/rust usa ../../kushare.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           path: kushare
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           repository: tysyak/kushare-android
           path: kushare-android

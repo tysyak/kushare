@@ -17,10 +17,10 @@ pub(super) const HFP_AG: &str = "0000111f-0000-1000-8000-00805f9b34fb";
 /// del PC). Requiere que PipeWire/WirePlumber tenga los roles `a2dp_sink`
 /// y `hfp_hf` (vienen activados por defecto). Devuelve qué perfiles quedaron.
 pub async fn phone_audio(address: &str, enable: bool) -> anyhow::Result<Vec<&'static str>> {
-    let address: bluer::Address = address
+    let address: kushare_transfer::bt::Address = address
         .parse()
         .map_err(|_| anyhow::anyhow!("dirección Bluetooth inválida: {address}"))?;
-    let session = bluer::Session::new().await?;
+    let session = kushare_transfer::bt::Session::new().await?;
     let device = kushare_transfer::bt::adapter(&session)
         .await?
         .device(address)?;
@@ -30,7 +30,7 @@ pub async fn phone_audio(address: &str, enable: bool) -> anyhow::Result<Vec<&'st
     let mut done = Vec::new();
     let mut last_err = None;
     for (uuid, label) in [(A2DP_SOURCE, "multimedia"), (HFP_AG, "llamadas")] {
-        let uuid: bluer::Uuid = uuid.parse().expect("UUID válido");
+        let uuid: kushare_transfer::bt::Uuid = uuid.parse().expect("UUID válido");
         let result = if enable {
             device.connect_profile(&uuid).await
         } else {

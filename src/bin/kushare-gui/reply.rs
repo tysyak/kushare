@@ -40,6 +40,8 @@ pub fn run(title: String, body: String) -> iced::Result {
         min_size: Some(iced::Size::new(360.0, 280.0)),
         // Propio para que el compositor pueda dejarla flotando (Hyprland:
         // `windowrule = float, class:^(org.kushare.reply)$`).
+        // app_id de Wayland (solo existe en Linux).
+        #[cfg(target_os = "linux")]
         platform_specific: iced::window::settings::PlatformSpecific {
             application_id: "org.kushare.reply".into(),
             ..Default::default()

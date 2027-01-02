@@ -16,6 +16,7 @@ pub mod mounts;
 // que hay ahí solo lo usa él.
 #[allow(dead_code)]
 pub mod hotspot_shared;
+pub use kushare_dbus::local_socket;
 pub mod mic;
 pub mod phone_mpris;
 pub mod phone_screen;
@@ -23,6 +24,7 @@ pub mod plugins;
 pub mod proximity;
 pub mod qr;
 pub mod qr_text;
+#[cfg_attr(not(target_os = "linux"), path = "unsupported/remote_input.rs")]
 pub mod remote_input;
 pub mod remote_permission;
 pub mod screen;
@@ -32,8 +34,15 @@ pub mod shares;
 pub mod streams;
 pub mod syncs;
 pub mod tunnel;
+#[cfg_attr(not(target_os = "linux"), path = "unsupported/usbnet.rs")]
 pub mod usbnet;
 pub mod webcam;
+
+/// Error de las funciones que solo existen en Linux.
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+pub fn unsupported_msg() -> String {
+    format!("no disponible en {}", std::env::consts::OS)
+}
 
 use kushare_discovery::mdns::{
     LINK_SERVICE_TYPE, LinkPeerSighting, MdnsAdvertiser, MdnsScanner, link_peer_from_event,
@@ -194,7 +203,7 @@ impl LinkHandle {
             .unwrap_or_default();
         self.features.settings.set_bt_adapter(&address)?;
         bt_adapter::apply(&address);
-        let session = bluer::Session::new().await?;
+        let session = kushare_transfer::bt::Session::new().await?;
         let adapter = kushare_transfer::bt::adapter(&session).await?;
         if !adapter.is_powered().await.unwrap_or(false) {
             adapter.set_powered(true).await?;
@@ -213,7 +222,7 @@ impl LinkHandle {
     pub fn send_file_bt(
         &self,
         path: std::path::PathBuf,
-        address: bluer::Address,
+        address: kushare_transfer::bt::Address,
     ) -> anyhow::Result<()> {
         let bt = self
             .transfer_bt
@@ -483,7 +492,7 @@ impl LinkHandle {
     /// vinculada con `bluetoothctl pair`), por RFCOMM. Vuelve en cuanto la
     /// conexión arranca; el PIN llega como `PairingRequested`.
     pub fn pair(&self, reference: &str) -> anyhow::Result<()> {
-        if let Ok(address) = reference.trim().parse::<bluer::Address>() {
+        if let Ok(address) = reference.trim().parse::<kushare_transfer::bt::Address>() {
             return self.pair_bluetooth(address);
         }
         let id = self.resolve(reference)?;
@@ -517,7 +526,7 @@ impl LinkHandle {
 }
 
 impl LinkHandle {
-    fn pair_bluetooth(&self, address: bluer::Address) -> anyhow::Result<()> {
+    fn pair_bluetooth(&self, address: kushare_transfer::bt::Address) -> anyhow::Result<()> {
         let bt = self
             .bt
             .clone()
@@ -559,7 +568,7 @@ impl Dialer for DesktopDialer {
         Box::pin(async move {
             let mut last_err = anyhow::anyhow!("{} no tiene dirección conocida", peer.device_name);
             if let (Some(bt), Some(bt_addr)) = (bt, peer.bt_address.as_deref()) {
-                let address: bluer::Address = bt_addr.parse()?;
+                let address: kushare_transfer::bt::Address = bt_addr.parse()?;
                 match bt.connect_raw(address).await {
                     Ok(stream) => {
                         return Ok((
@@ -798,7 +807,7 @@ pub async fn start(opts: LinkOptions) -> anyhow::Result<LinkHandle> {
                     if !on_wifi {
                         continue;
                     }
-                    let Ok(address) = addr.parse::<bluer::Address>() else {
+                    let Ok(address) = addr.parse::<kushare_transfer::bt::Address>() else {
                         continue;
                     };
                     match bt.connect_raw(address).await {
@@ -823,7 +832,17 @@ pub async fn start(opts: LinkOptions) -> anyhow::Result<LinkHandle> {
     let notifier = Notifier::connect().await?;
     let mut ignore = opts.ignore_senders;
     ignore.extend(notifier.unique_name());
-    let mut captured = kushare_tray::monitor::start(ignore).await?;
+    // Las notificaciones del PC hacia el teléfono se leen del bus de sesión
+    // (solo Linux); sin él, el resto sigue igual.
+    let mut captured = match kushare_tray::monitor::start(ignore).await {
+        Ok(captured) => captured,
+        Err(err) => {
+            tracing::info!(%err, "sin notificaciones del PC hacia el teléfono");
+            let (tx, rx) = mpsc::channel(1);
+            std::mem::forget(tx);
+            rx
+        }
+    };
     let mut notifier_events = notifier.events().await?;
     let inline_reply = notifier
         .capabilities()
@@ -954,7 +973,7 @@ fn format_size(bytes: u64) -> String {
 /// admite uno por conexión D-Bus). Si el de transferencias falla (p. ej.
 /// otro proceso `kushare send-bt` lo tiene registrado), el enlace sigue.
 async fn start_bluetooth() -> anyhow::Result<(BtService, Option<BtService>, String)> {
-    let session = bluer::Session::new().await?;
+    let session = kushare_transfer::bt::Session::new().await?;
     let adapter = kushare_transfer::bt::adapter(&session).await?;
     let address = adapter.address().await?.to_string();
     tracing::info!(adapter = adapter.name(), %address, "adaptador Bluetooth");

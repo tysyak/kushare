@@ -3,6 +3,8 @@
 //! esos módulos intercambian entre sí.
 
 pub mod audio;
+pub mod process;
+pub mod time;
 
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;

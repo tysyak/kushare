@@ -4,7 +4,6 @@ mod update;
 
 use clap::{Parser, Subcommand};
 use kushare_core::{Settings, TransferEvent, random_endpoint_id};
-use kushare_discovery::ble::{BleAdvertiser, BleScanner};
 use kushare_discovery::mdns::{MdnsAdvertiser, MdnsScanner, discovered_device_from_event};
 use kushare_link::Direction;
 use kushare_transfer::{Receiver, Sender};
@@ -128,10 +127,10 @@ fn app_icon_rgba(size: u32) -> Vec<u8> {
 
 fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt::init();
-    let cli = Cli::parse();
+    let mut cli = Cli::parse();
 
     let mut settings = Settings::default();
-    if let Some(name) = cli.device_name {
+    if let Some(name) = cli.device_name.take() {
         settings.device_name = name;
     }
     settings.listen_port = cli.port;
@@ -142,11 +141,65 @@ fn main() -> anyhow::Result<()> {
     // con un runtime tokio normal de varios hilos.
     // Es casi todo E/S y lo pesado (webcam, micrófono, portapapeles) va en
     // hilos propios: 4 hilos bastan (por defecto, uno por núcleo).
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(4)
-        .enable_all()
-        .build()?;
+    let mut builder = tokio::runtime::Builder::new_multi_thread();
+    builder.worker_threads(4).enable_all();
+    // Windows da 1 MiB de pila al hilo principal (8 en Linux) y los futuros
+    // del daemon sin optimizar no caben: todo va en hilos de 8 MiB.
+    #[cfg(not(target_os = "linux"))]
+    builder.thread_stack_size(8 << 20);
+    let runtime = builder.build()?;
+    #[cfg(not(target_os = "linux"))]
+    let result = run_beside_tray(runtime, cli, settings);
+    #[cfg(target_os = "linux")]
+    let result = dispatch(runtime, cli, settings);
+    result
+}
 
+/// Windows y macOS: la orden (o el daemon) va en un hilo de 8 MiB; el hilo
+/// principal, si es el daemon, se queda con el bucle de eventos del icono de
+/// bandeja (ver `kushare_tray::tray::run_event_loop`).
+#[cfg(not(target_os = "linux"))]
+fn run_beside_tray(
+    runtime: tokio::runtime::Runtime,
+    cli: Cli,
+    settings: Settings,
+) -> anyhow::Result<()> {
+    let daemon = cli.command.is_none();
+    let spawn = move || {
+        std::thread::Builder::new()
+            .name("kushare-main".into())
+            .stack_size(8 << 20)
+            .spawn(move || {
+                let result = dispatch(runtime, cli, settings);
+                kushare_tray::tray::exit_event_loop();
+                result
+            })
+    };
+    let join = |handle: std::thread::JoinHandle<anyhow::Result<()>>| {
+        handle
+            .join()
+            .map_err(|_| anyhow::anyhow!("el hilo principal del daemon terminó con pánico"))?
+    };
+    if !daemon {
+        return join(spawn()?);
+    }
+    let mut spawn = Some(spawn);
+    let mut handle = None;
+    let looped = kushare_tray::tray::run_event_loop(|| {
+        handle = spawn.take().map(|s| s());
+    });
+    if let Err(err) = looped {
+        tracing::warn!(%err, "sin bucle de eventos: el daemon sigue sin icono de bandeja");
+    }
+    match (handle, spawn) {
+        (Some(handle), _) => join(handle?),
+        (None, Some(spawn)) => join(spawn()?),
+        (None, None) => Ok(()),
+    }
+}
+
+/// Ejecuta la orden pedida (o el daemon) en el runtime.
+fn dispatch(runtime: tokio::runtime::Runtime, cli: Cli, settings: Settings) -> anyhow::Result<()> {
     match cli.command {
         Some(Command::Send { file, addr }) => {
             let endpoint_id = random_endpoint_id();
@@ -184,7 +237,7 @@ async fn run_send_bt(
     file: PathBuf,
     address: String,
 ) -> anyhow::Result<()> {
-    let address: bluer::Address = address.parse().map_err(|_| {
+    let address: kushare_transfer::bt::Address = address.parse().map_err(|_| {
         anyhow::anyhow!("{address:?} no es una dirección Bluetooth (AA:BB:CC:DD:EE:FF)")
     })?;
     let file =
@@ -202,7 +255,7 @@ async fn run_send_bt(
     }
 
     println!("Conectando por Bluetooth a {address}...");
-    let session = bluer::Session::new().await?;
+    let session = kushare_transfer::bt::Session::new().await?;
     let bt = kushare_transfer::bt::BtService::register(session).await?;
     let transfer = bt.connect(address).await?;
     send_with_progress(transfer, settings, endpoint_id, file).await
@@ -293,72 +346,7 @@ async fn run(settings: Settings, link_port: u16) -> anyhow::Result<()> {
         });
     }
 
-    // BLE es opcional (adaptador ausente, sin permisos, BlueZ caído...): un
-    // fallo aquí no debe tumbar el resto de la app, igual que con D-Bus más
-    // abajo. Ver kushare-discovery::ble: solo sirve como señal de
-    // proximidad (kushare-a-kushare por ahora), nunca transporta el
-    // archivo — eso sigue siendo TCP.
-    // El adaptador Bluetooth elegido (`kushare bt-adapter`), si hay varios.
-    let ble_adapter = async {
-        let session = bluer::Session::new().await.ok()?;
-        kushare_transfer::bt::adapter(&session).await.ok()
-    };
-    let ble_adapter = {
-        crate::link::bt_adapter::apply_from_config();
-        ble_adapter.await
-    };
-    let ble_advertiser = match &ble_adapter {
-        Some(a) => BleAdvertiser::with_adapter(a.clone()).await,
-        None => BleAdvertiser::new().await,
-    };
-    let _ble_advertisement = match ble_advertiser {
-        Ok(advertiser) => match advertiser.start_advertising(&endpoint_id).await {
-            Ok(handle) => {
-                tracing::info!("anunciando por BLE");
-                Some(handle)
-            }
-            Err(err) => {
-                tracing::warn!(?err, "no se pudo iniciar el advertisement BLE");
-                None
-            }
-        },
-        Err(err) => {
-            tracing::warn!(?err, "BLE no disponible (¿adaptador Bluetooth ausente?)");
-            None
-        }
-    };
-
-    let scanner = match ble_adapter {
-        Some(a) => BleScanner::with_adapter(a).await,
-        None => BleScanner::new().await,
-    };
-    match scanner {
-        Ok(scanner) => match scanner.scan().await {
-            Ok(mut sightings) => {
-                tokio::spawn(async move {
-                    while let Some(sighting) = sightings.recv().await {
-                        match sighting {
-                            kushare_discovery::ble::BleSighting::Kushare { endpoint_id, rssi } => {
-                                tracing::info!(%endpoint_id, ?rssi, "kushare visto por BLE");
-                            }
-                            kushare_discovery::ble::BleSighting::AndroidQuickShare {
-                                name,
-                                rssi,
-                            } => {
-                                tracing::info!(
-                                    ?name,
-                                    ?rssi,
-                                    "Android con Quick Share visto por BLE"
-                                );
-                            }
-                        }
-                    }
-                });
-            }
-            Err(err) => tracing::warn!(?err, "no se pudo iniciar el escaneo BLE"),
-        },
-        Err(err) => tracing::warn!(?err, "BLE no disponible para escanear"),
-    }
+    let _ble_advertisement = start_ble(&endpoint_id).await;
 
     let notifier = Notifier::connect().await.ok();
     if notifier.is_none() {
@@ -408,11 +396,12 @@ async fn run(settings: Settings, link_port: u16) -> anyhow::Result<()> {
     let my_device_name = settings.device_name.clone();
     // `systemctl --user stop`/Ctrl+C: salir ordenadamente (apagar la red
     // compartida y quitar su puente de NetworkManager).
-    let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let sigterm = terminated();
+    tokio::pin!(sigterm);
 
     loop {
         tokio::select! {
-            _ = sigterm.recv() => {
+            _ = &mut sigterm => {
                 tracing::info!("SIGTERM: cerrando");
                 break;
             }
@@ -501,7 +490,7 @@ async fn run(settings: Settings, link_port: u16) -> anyhow::Result<()> {
                         let Some(address) = peer
                             .as_ref()
                             .and_then(|p| p.bt_address.as_deref())
-                            .and_then(|a| a.parse::<bluer::Address>().ok())
+                            .and_then(|a| a.parse::<kushare_transfer::bt::Address>().ok())
                         else {
                             tracing::warn!(%id, "no se conoce la dirección Bluetooth del dispositivo");
                             continue;
@@ -643,6 +632,101 @@ fn refresh_devices_menu(tray: Option<&Tray>, link: &link::LinkHandle) {
         .collect();
     if let Err(err) = tray.set_devices(&paired, &discovered, link.is_scanning()) {
         tracing::warn!(?err, "no se pudo actualizar el menú de dispositivos");
+    }
+}
+
+/// Anuncio y escaneo BLE (solo BlueZ). Devuelve el anuncio, que se retira al
+/// soltarlo.
+#[cfg(target_os = "linux")]
+async fn start_ble(endpoint_id: &str) -> Option<Box<dyn std::any::Any>> {
+    use kushare_discovery::ble::{BleAdvertiser, BleScanner};
+    // BLE es opcional (adaptador ausente, sin permisos, BlueZ caído...): un
+    // fallo aquí no debe tumbar el resto de la app, igual que con D-Bus más
+    // abajo. Ver kushare-discovery::ble: solo sirve como señal de
+    // proximidad (kushare-a-kushare por ahora), nunca transporta el
+    // archivo — eso sigue siendo TCP.
+    // El adaptador Bluetooth elegido (`kushare bt-adapter`), si hay varios.
+    let ble_adapter = async {
+        let session = kushare_transfer::bt::Session::new().await.ok()?;
+        kushare_transfer::bt::adapter(&session).await.ok()
+    };
+    let ble_adapter = {
+        crate::link::bt_adapter::apply_from_config();
+        ble_adapter.await
+    };
+    let ble_advertiser = match &ble_adapter {
+        Some(a) => BleAdvertiser::with_adapter(a.clone()).await,
+        None => BleAdvertiser::new().await,
+    };
+    let ble_advertisement = match ble_advertiser {
+        Ok(advertiser) => match advertiser.start_advertising(endpoint_id).await {
+            Ok(handle) => {
+                tracing::info!("anunciando por BLE");
+                Some(Box::new(handle) as Box<dyn std::any::Any>)
+            }
+            Err(err) => {
+                tracing::warn!(?err, "no se pudo iniciar el advertisement BLE");
+                None
+            }
+        },
+        Err(err) => {
+            tracing::warn!(?err, "BLE no disponible (¿adaptador Bluetooth ausente?)");
+            None
+        }
+    };
+
+    let scanner = match ble_adapter {
+        Some(a) => BleScanner::with_adapter(a).await,
+        None => BleScanner::new().await,
+    };
+    match scanner {
+        Ok(scanner) => match scanner.scan().await {
+            Ok(mut sightings) => {
+                tokio::spawn(async move {
+                    while let Some(sighting) = sightings.recv().await {
+                        match sighting {
+                            kushare_discovery::ble::BleSighting::Kushare { endpoint_id, rssi } => {
+                                tracing::info!(%endpoint_id, ?rssi, "kushare visto por BLE");
+                            }
+                            kushare_discovery::ble::BleSighting::AndroidQuickShare {
+                                name,
+                                rssi,
+                            } => {
+                                tracing::info!(
+                                    ?name,
+                                    ?rssi,
+                                    "Android con Quick Share visto por BLE"
+                                );
+                            }
+                        }
+                    }
+                });
+            }
+            Err(err) => tracing::warn!(?err, "no se pudo iniciar el escaneo BLE"),
+        },
+        Err(err) => tracing::warn!(?err, "BLE no disponible para escanear"),
+    }
+
+    ble_advertisement
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn start_ble(_endpoint_id: &str) -> Option<Box<dyn std::any::Any>> {
+    None
+}
+
+/// Petición del sistema para cerrar: SIGTERM en Unix (`systemctl --user
+/// stop`), cierre de sesión o apagado en Windows.
+async fn terminated() {
+    #[cfg(unix)]
+    let signal = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate());
+    #[cfg(windows)]
+    let signal = tokio::signal::windows::ctrl_shutdown();
+    match signal {
+        Ok(mut signal) => {
+            signal.recv().await;
+        }
+        Err(_) => std::future::pending().await,
     }
 }
 

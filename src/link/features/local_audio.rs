@@ -258,6 +258,7 @@ pub(super) fn pactl() -> tokio::process::Command {
     // Que muera con el daemon: `kushare quit` sale con `process::exit` y
     // `kill_on_drop` no llega a actuar (quedaban `pactl subscribe` huérfanos).
     // SAFETY: prctl es async-signal-safe y no toca memoria del proceso padre.
+    #[cfg(target_os = "linux")]
     unsafe {
         cmd.pre_exec(|| {
             libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);

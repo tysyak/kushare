@@ -141,7 +141,7 @@ impl Default for GuiConfig {
             animations: true,
             nav: layout::NavPosition::Left,
             side_panel: true,
-            design: Design::Expressive,
+            design: Design::default(),
             accent: Accent::Native,
             welcome_done: false,
         }
@@ -512,7 +512,12 @@ enum Message {
 
 impl App {
     fn new() -> (Self, Task<Message>) {
-        let config = GuiConfig::load();
+        let mut config = GuiConfig::load();
+        // Sin bienvenida hecha nadie ha elegido estilo: se propone el del
+        // sistema operativo (un `gui.toml` viejo puede traer Expressive).
+        if !config.welcome_done {
+            config.design = Design::default();
+        }
         style::set_design(config.design);
         // Las pruebas con KUSHARE_GUI_SCREEN no la muestran.
         let welcome = (!config.welcome_done && std::env::var_os("KUSHARE_GUI_SCREEN").is_none())
@@ -1988,30 +1993,18 @@ fn err_text(err: zbus::Error) -> String {
 /// Fecha local corta: "14:03" si es de hoy, "7 nov 14:03" si es de este
 /// año, "07/11/2025" si no.
 fn fmt_time(ms: i64) -> String {
-    fn local(secs: i64) -> libc::tm {
-        let t: libc::time_t = secs as libc::time_t;
-        // SAFETY: localtime_r solo escribe en `tm`, que es nuestro.
-        unsafe {
-            let mut tm: libc::tm = std::mem::zeroed();
-            libc::localtime_r(&t, &mut tm);
-            tm
-        }
-    }
+    use kushare_core::time::{local, now_secs};
     if ms <= 0 {
         return String::new();
     }
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or_default();
-    let (d, n) = (local(ms / 1000), local(now));
-    if d.tm_year == n.tm_year && d.tm_yday == n.tm_yday {
-        format!("{:02}:{:02}", d.tm_hour, d.tm_min)
-    } else if d.tm_year == n.tm_year {
-        let month = month_name(d.tm_mon);
-        format!("{} {month} {:02}:{:02}", d.tm_mday, d.tm_hour, d.tm_min)
+    let (d, n) = (local(ms / 1000), local(now_secs()));
+    if d.year == n.year && d.yday == n.yday {
+        format!("{:02}:{:02}", d.hour, d.minute)
+    } else if d.year == n.year {
+        let month = month_name(d.month);
+        format!("{} {month} {:02}:{:02}", d.day, d.hour, d.minute)
     } else {
-        format!("{:02}/{:02}/{}", d.tm_mday, d.tm_mon + 1, d.tm_year + 1900)
+        format!("{:02}/{:02}/{}", d.day, d.month + 1, d.year)
     }
 }
 

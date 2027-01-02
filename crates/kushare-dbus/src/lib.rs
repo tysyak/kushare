@@ -4,6 +4,9 @@
 //! del servidor vive en el binario `kushare` (`src/link/dbus.rs`) y debe
 //! mantener estas mismas firmas.
 
+pub mod ipc;
+pub mod local_socket;
+
 pub const BUS_NAME: &str = "org.kushare.Daemon";
 pub const OBJECT_PATH: &str = "/org/kushare/Daemon";
 
@@ -485,9 +488,10 @@ pub trait Daemon {
     fn plugins_changed(&self) -> zbus::Result<()>;
 }
 
-/// Conecta con el daemon en el bus de sesión. Falla si no está corriendo.
+/// Conecta con el daemon (bus de sesión en Linux, su socket local en otros
+/// sistemas; ver [`ipc`]). Falla si no está corriendo.
 pub async fn connect() -> zbus::Result<DaemonProxy<'static>> {
-    let connection = zbus::Connection::session().await?;
+    let connection = ipc::client().await?;
     // Sin caché de propiedades: si el daemon no corre, zbus avisaría al
     // intentar poblarla; para los clientes eso es un caso normal.
     let proxy = DaemonProxy::builder(&connection)

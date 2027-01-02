@@ -13,16 +13,26 @@
 //! | GNOME, KDE Plasma 6 | portal ScreenCast «virtual» (GNOME: Mutter `RecordVirtual` de respaldo) | PipeWire | portal RemoteDesktop |
 //! | niri y otros | espejo de una pantalla real | wlr-screencopy | wlr-virtual-pointer |
 
+// La captura y el monitor virtual solo existen en Linux por ahora.
+#![cfg_attr(not(target_os = "linux"), allow(dead_code))]
+
+#[cfg(target_os = "linux")]
 mod desktop;
+#[cfg(target_os = "linux")]
 mod gnome;
+#[cfg(target_os = "linux")]
 mod h264;
+#[cfg(target_os = "linux")]
 mod portal;
+#[cfg(target_os = "linux")]
 mod wlr;
 
+#[cfg(target_os = "linux")]
 pub use h264::AccessUnits;
 
 use kushare_link::LinkManager;
 use kushare_link::pb::{self, feature::Kind as F};
+#[cfg(target_os = "linux")]
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -278,7 +288,14 @@ impl SecondScreen {
 
     /// Qué haría la segunda pantalla en este escritorio (para el doctor).
     pub fn describe() -> String {
-        desktop::describe()
+        #[cfg(target_os = "linux")]
+        {
+            desktop::describe()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            super::unsupported_msg()
+        }
     }
 
     async fn start(
@@ -390,6 +407,7 @@ impl SecondScreen {
     }
 }
 
+#[cfg(target_os = "linux")]
 /// Fuente de imagen ya preparada.
 enum Source {
     /// Captura propia (wlroots): el nombre de la salida.
@@ -403,6 +421,7 @@ enum Source {
     },
 }
 
+#[cfg(target_os = "linux")]
 /// Fuente, qué deshacer al acabar, ratón y nombre del método.
 type Prepared = (
     Source,
@@ -411,6 +430,7 @@ type Prepared = (
     String,
 );
 
+#[cfg(target_os = "linux")]
 /// Prepara monitor, captura, codificador y ratón, y manda hasta que se pare.
 fn run(
     req: &Request,
@@ -499,6 +519,7 @@ fn run(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[cfg(target_os = "linux")]
 fn stream(
     req: &Request,
     source: Source,
@@ -655,6 +676,7 @@ fn stream(
 }
 
 /// Tamaño de salida con el lado largo ≤ `max` (par, para el codificador).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn fit(w: u32, h: u32, max: u32) -> (u32, u32) {
     let long = w.max(h);
     let (w, h) = if long > max {
@@ -665,8 +687,10 @@ fn fit(w: u32, h: u32, max: u32) -> (u32, u32) {
     (w / 2 * 2, h / 2 * 2)
 }
 
+#[cfg(target_os = "linux")]
 type Chunk = anyhow::Result<(Vec<u8>, bool)>;
 
+#[cfg(target_os = "linux")]
 /// Codificador en marcha: proceso, su entrada y el lector de su salida.
 type Encoder = (
     std::process::Child,
@@ -674,12 +698,15 @@ type Encoder = (
     std::sync::mpsc::Receiver<Chunk>,
 );
 
+#[cfg(target_os = "linux")]
 /// Si el último fotograma clave salió hace menos, no se reinicia el
 /// codificador al pedir otro (ya va de camino).
 const KEY_GRACE: std::time::Duration = std::time::Duration::from_millis(300);
+#[cfg(target_os = "linux")]
 /// Como mucho un reinicio del codificador por este tiempo.
 const KEY_RESTART_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
 
+#[cfg(target_os = "linux")]
 /// Lee el H.264 del codificador y lo parte en fotogramas.
 fn reader_thread(
     mut out: std::process::ChildStdout,
@@ -716,6 +743,7 @@ fn reader_thread(
     rx
 }
 
+#[cfg(target_os = "linux")]
 /// Manda lo que ya haya codificado (sin esperar).
 fn pump(
     reader: &std::sync::mpsc::Receiver<Chunk>,
@@ -738,6 +766,7 @@ fn pump(
     }
 }
 
+#[cfg(target_os = "linux")]
 /// Monitor virtual del portal como fuente; `size` lo fija (GNOME) o lo
 /// decide el escritorio (`None`, KDE).
 fn portal_source(s: portal::VirtualMonitor, size: Option<(u32, u32)>, label: &str) -> Prepared {
@@ -749,6 +778,19 @@ fn portal_source(s: portal::VirtualMonitor, size: Option<(u32, u32)>, label: &st
         Box::new(move |p| ptr(p)),
         label.into(),
     )
+}
+
+/// Fuera de Linux no hay segunda pantalla todavía.
+#[cfg(not(target_os = "linux"))]
+fn run(
+    _req: &Request,
+    _stop: &Arc<AtomicBool>,
+    _flow: &Arc<Flow>,
+    _pointer_rx: std::sync::mpsc::Receiver<PointerCmd>,
+    _send: impl FnMut(Vec<u8>, bool, u32, u32) -> bool + Send,
+    _started: impl FnOnce(&str, (u32, u32)),
+) -> anyhow::Result<()> {
+    anyhow::bail!("{}", super::unsupported_msg())
 }
 
 #[cfg(test)]
@@ -773,7 +815,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod manual {
     use super::*;
 

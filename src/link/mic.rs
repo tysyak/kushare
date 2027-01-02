@@ -5,6 +5,7 @@
 
 use kushare_core::audio;
 use std::io::Write;
+#[cfg(unix)]
 use std::os::fd::AsRawFd;
 use std::path::PathBuf;
 use std::process::Command;
@@ -200,14 +201,23 @@ impl Drop for MicSink {
 }
 
 fn writer(mut file: std::fs::File, rx: mpsc::Receiver<Vec<i16>>, level: Arc<AtomicU32>) {
+    #[cfg(unix)]
     let fd = file.as_raw_fd();
     let mut bytes = Vec::new();
     while let Ok(pcm) = rx.recv() {
         level.store((audio::peak(&pcm) * 1000.0) as u32, Ordering::Relaxed);
-        let mut pending: libc::c_int = 0;
-        // SAFETY: FIONREAD en un FIFO propio escribe un entero en `pending`.
-        let ok = unsafe { libc::ioctl(fd, libc::FIONREAD, &mut pending) } == 0;
-        if ok && pending > MAX_BACKLOG_BYTES {
+        // Bytes aún sin leer en el FIFO (solo Unix: el micrófono virtual es de
+        // PulseAudio/PipeWire).
+        #[cfg(unix)]
+        let backlog = {
+            let mut pending: libc::c_int = 0;
+            // SAFETY: FIONREAD en un FIFO propio escribe un entero en `pending`.
+            let ok = unsafe { libc::ioctl(fd, libc::FIONREAD, &mut pending) } == 0;
+            if ok { pending } else { 0 }
+        };
+        #[cfg(not(unix))]
+        let backlog = 0;
+        if backlog > MAX_BACKLOG_BYTES {
             continue;
         }
         bytes.clear();

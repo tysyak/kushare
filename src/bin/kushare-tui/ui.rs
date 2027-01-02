@@ -1010,36 +1010,23 @@ fn wrap(s: &str, width: usize) -> Vec<String> {
 
 /// Fecha local corta: «14:05» hoy, «12 nov 14:05» otro día.
 pub fn fmt_time(ms: i64) -> String {
-    fn local(secs: i64) -> libc::tm {
-        let t = secs as libc::time_t;
-        // SAFETY: `localtime_r` solo escribe en `tm`, que vive en esta pila.
-        unsafe {
-            let mut tm: libc::tm = std::mem::zeroed();
-            libc::localtime_r(&t, &mut tm);
-            tm
-        }
-    }
+    use kushare_core::time::{local, now_secs};
     if ms <= 0 {
         return String::new();
     }
-    let tm = local(ms / 1000);
-    let now = local(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs() as i64),
-    );
-    if tm.tm_year == now.tm_year && tm.tm_yday == now.tm_yday {
-        format!("{:02}:{:02}", tm.tm_hour, tm.tm_min)
+    let (tm, now) = (local(ms / 1000), local(now_secs()));
+    if tm.year == now.year && tm.yday == now.yday {
+        format!("{:02}:{:02}", tm.hour, tm.minute)
     } else {
         const MONTHS: [&str; 12] = [
             "ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic",
         ];
         format!(
             "{} {} {:02}:{:02}",
-            tm.tm_mday,
-            MONTHS[tm.tm_mon.clamp(0, 11) as usize],
-            tm.tm_hour,
-            tm.tm_min
+            tm.day,
+            MONTHS[tm.month.clamp(0, 11) as usize],
+            tm.hour,
+            tm.minute
         )
     }
 }

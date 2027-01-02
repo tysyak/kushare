@@ -4,6 +4,11 @@ Todos los cambios notables de kushare (cliente de escritorio). Formato basado en
 [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/); versionado
 [SemVer](https://semver.org/lang/es/).
 
+## [Sin publicar]
+
+### Cambiado
+- El estilo predeterminado es el del sistema operativo: *Adwaita* en Linux (antes Expressive), *Fluent* en Windows y *Linear* en macOS. Quien ya lo eligió en la bienvenida lo conserva.
+
 ## [0.12.0] - 2026-12-29
 
 ### Añadido

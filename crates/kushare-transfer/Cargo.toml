@@ -12,8 +12,11 @@ kushare-proto = { path = "../kushare-proto" }
 kushare-crypto = { path = "../kushare-crypto" }
 kushare-core = { path = "../kushare-core" }
 prost = { workspace = true }
-bluer = { version = "0.17.4", features = ["full"], optional = true }
 futures-util = { version = "0.3.34", default-features = false, features = ["std", "async-await"], optional = true }
+
+# BlueZ solo existe en Linux: en otros sistemas el feature no hace nada.
+[target.'cfg(target_os = "linux")'.dependencies]
+bluer = { version = "0.17.4", features = ["full"], optional = true }
 
 [features]
 default = ["bluetooth"]

@@ -4,12 +4,13 @@
 //! Poseer el nombre también impide arrancar dos daemons a la vez.
 
 use kushare_link::{Direction, LinkEvent};
+use std::sync::{Arc, Mutex};
 use zbus::object_server::SignalEmitter;
 use zbus::{fdo, interface};
 
 use super::LinkHandle;
 
-pub use kushare_dbus::{AppsReply, BUS_NAME, DaemonProxy, OBJECT_PATH, PeerRow};
+pub use kushare_dbus::{AppsReply, DaemonProxy, OBJECT_PATH, PeerRow};
 use kushare_dbus::{
     CallLogRow, ClipRow, ContactRow, OutputRow, PeerStateReply, PhoneNotificationRow, PhotoRow,
     SmsRow, SmsThreadRow, UpdateRow,
@@ -276,7 +277,7 @@ impl DaemonApi {
     /// vinculado) con el perfil de transferencias del daemon. Vuelve en
     /// cuanto empieza; el resultado se avisa con una notificación.
     fn send_file_bt(&self, path: &str, address: &str) -> fdo::Result<()> {
-        let address: bluer::Address = address.parse().map_err(|_| {
+        let address: kushare_transfer::bt::Address = address.parse().map_err(|_| {
             fdo::Error::InvalidArgs(format!("{address:?} no es una dirección Bluetooth"))
         })?;
         self.link
@@ -519,7 +520,7 @@ impl DaemonApi {
     /// Devuelve el device_id, o la dirección Bluetooth si se empareja por
     /// RFCOMM (el device_id se conoce al llegar el PIN).
     fn pair(&self, peer: &str) -> fdo::Result<String> {
-        if peer.trim().parse::<bluer::Address>().is_ok() {
+        if peer.trim().parse::<kushare_transfer::bt::Address>().is_ok() {
             self.link.pair(peer).map_err(failed)?;
             return Ok(peer.trim().to_string());
         }
@@ -1587,144 +1588,249 @@ impl DaemonApi {
     async fn peers_changed(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
 }
 
-/// Publica la API en el bus de sesión. Falla si ya hay otro daemon.
-pub async fn serve(link: LinkHandle) -> anyhow::Result<zbus::Connection> {
+/// Interfaces publicadas: una en el bus de sesión (Linux) o una por cliente
+/// conectado al socket local (Windows, macOS). Las señales van a todas.
+#[derive(Clone, Default)]
+struct Published {
+    list: Arc<Mutex<Vec<Entry>>>,
+    next_id: Arc<std::sync::atomic::AtomicU64>,
+}
+
+#[derive(Clone)]
+struct Entry {
+    id: u64,
+    iface: zbus::object_server::InterfaceRef<DaemonApi>,
+    /// Cliente p2p: si una señal falla es que se fue, y se quita.
+    p2p: bool,
+}
+
+impl Published {
+    fn add(&self, iface: zbus::object_server::InterfaceRef<DaemonApi>, p2p: bool) {
+        let id = self
+            .next_id
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.list
+            .lock()
+            .expect("mutex envenenado")
+            .push(Entry { id, iface, p2p });
+    }
+
+    fn snapshot(&self) -> Vec<Entry> {
+        self.list.lock().expect("mutex envenenado").clone()
+    }
+
+    fn remove(&self, id: u64) {
+        self.list
+            .lock()
+            .expect("mutex envenenado")
+            .retain(|e| e.id != id);
+    }
+}
+
+/// Emite una señal a todos los clientes: `broadcast!(published, |e| DaemonApi::x(e))`.
+macro_rules! broadcast {
+    ($published:expr, |$e:ident| $call:expr) => {{
+        for entry in $published.snapshot() {
+            let $e = entry.iface.signal_emitter();
+            if let Err(err) = $call.await {
+                if entry.p2p {
+                    $published.remove(entry.id);
+                } else {
+                    tracing::debug!(?err, "no se pudo emitir la señal D-Bus");
+                }
+            }
+        }
+    }};
+}
+
+/// Lo que mantiene viva la API (soltarlo la cierra).
+pub struct Served {
+    _published: Published,
+    _connection: Option<zbus::Connection>,
+}
+
+/// Publica la API: en el bus de sesión (Linux) o en el socket local
+/// ([`kushare_dbus::ipc`]). Falla si ya hay otro daemon.
+pub async fn serve(link: LinkHandle) -> anyhow::Result<Served> {
     let mut events = link.events.subscribe();
     let clipboard_changes = link.features.clipboard.subscribe();
     let qr_changes = link.features.qr.subscribe();
     let hotspot_changes = link.hotspot.subscribe();
     let usbnet_changes = link.usbnet.subscribe();
     let plugins_changes = link.plugins.subscribe();
-    let connection = zbus::connection::Builder::session()?
-        .serve_at(OBJECT_PATH, DaemonApi { link })?
-        .build()
-        .await?;
-    connection
-        .request_name_with_flags(BUS_NAME, zbus::fdo::RequestNameFlags::DoNotQueue.into())
-        .await
-        .map_err(|e| anyhow::anyhow!("¿ya hay otro daemon de kushare corriendo? ({e})"))?;
+    let published = Published::default();
 
-    let iface = connection
-        .object_server()
-        .interface::<_, DaemonApi>(OBJECT_PATH)
-        .await?;
-    {
-        let iface = iface.clone();
-        let mut changes = clipboard_changes;
+    #[cfg(target_os = "linux")]
+    let connection = {
+        let connection = zbus::connection::Builder::session()?
+            .serve_at(OBJECT_PATH, DaemonApi { link })?
+            .build()
+            .await?;
+        connection
+            .request_name_with_flags(
+                kushare_dbus::BUS_NAME,
+                zbus::fdo::RequestNameFlags::DoNotQueue.into(),
+            )
+            .await
+            .map_err(|e| anyhow::anyhow!("¿ya hay otro daemon de kushare corriendo? ({e})"))?;
+        let iface = connection
+            .object_server()
+            .interface::<_, DaemonApi>(OBJECT_PATH)
+            .await?;
+        published.add(iface, false);
+        Some(connection)
+    };
+
+    #[cfg(not(target_os = "linux"))]
+    let connection = {
+        let path = kushare_dbus::ipc::socket_path();
+        let listener = kushare_dbus::local_socket::Listener::bind(&path)
+            .map_err(|e| anyhow::anyhow!("¿ya hay otro daemon de kushare corriendo? ({e})"))?;
+        let published = published.clone();
+        tokio::spawn(async move {
+            loop {
+                let stream = match listener.accept().await {
+                    Ok(stream) => stream,
+                    Err(err) => {
+                        tracing::warn!(%err, "API local: no se pudo aceptar un cliente");
+                        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                        continue;
+                    }
+                };
+                let (link, published) = (link.clone(), published.clone());
+                tokio::spawn(async move {
+                    let result = async {
+                        let connection = kushare_dbus::ipc::server_builder(stream)?
+                            .serve_at(OBJECT_PATH, DaemonApi { link })?
+                            .build()
+                            .await?;
+                        let iface = connection
+                            .object_server()
+                            .interface::<_, DaemonApi>(OBJECT_PATH)
+                            .await?;
+                        published.add(iface, true);
+                        zbus::Result::Ok(())
+                    }
+                    .await;
+                    if let Err(err) = result {
+                        tracing::debug!(%err, "API local: cliente rechazado");
+                    }
+                });
+            }
+        });
+        tracing::info!(path = %path.display(), "API del daemon en el socket local");
+        None
+    };
+
+    for (mut changes, kind) in [
+        (clipboard_changes, Change::Clipboard),
+        (qr_changes, Change::Qr),
+        (hotspot_changes, Change::Hotspot),
+        (usbnet_changes, Change::UsbNet),
+        (plugins_changes, Change::Plugins),
+    ] {
+        let published = published.clone();
         tokio::spawn(async move {
             while changes.changed().await.is_ok() {
-                let _ = DaemonApi::clipboard_changed(iface.signal_emitter()).await;
+                match kind {
+                    Change::Clipboard => broadcast!(published, |e| DaemonApi::clipboard_changed(e)),
+                    Change::Qr => broadcast!(published, |e| DaemonApi::qr_changed(e)),
+                    Change::Hotspot => broadcast!(published, |e| DaemonApi::hotspot_changed(e)),
+                    Change::UsbNet => broadcast!(published, |e| DaemonApi::usbnet_changed(e)),
+                    Change::Plugins => {
+                        broadcast!(published, |e| DaemonApi::plugins_changed(e));
+                        // Los plugins pueden mandar estado a menudo: como
+                        // mucho una señal cada 300 ms.
+                        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                    }
+                }
             }
         });
     }
     {
-        let iface = iface.clone();
-        let mut changes = qr_changes;
+        let published = published.clone();
         tokio::spawn(async move {
-            while changes.changed().await.is_ok() {
-                let _ = DaemonApi::qr_changed(iface.signal_emitter()).await;
+            loop {
+                let event = match events.recv().await {
+                    Ok(event) => event,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(_) => break,
+                };
+                broadcast!(published, |e| emit_event(e, &event));
             }
         });
     }
-    {
-        let iface = iface.clone();
-        let mut changes = hotspot_changes;
-        tokio::spawn(async move {
-            while changes.changed().await.is_ok() {
-                let _ = DaemonApi::hotspot_changed(iface.signal_emitter()).await;
-            }
-        });
-    }
-    {
-        let iface = iface.clone();
-        let mut changes = usbnet_changes;
-        tokio::spawn(async move {
-            while changes.changed().await.is_ok() {
-                let _ = DaemonApi::usbnet_changed(iface.signal_emitter()).await;
-            }
-        });
-    }
-    {
-        let iface = iface.clone();
-        let mut changes = plugins_changes;
-        tokio::spawn(async move {
-            // Los plugins pueden mandar estado a menudo: como mucho una señal
-            // cada 300 ms.
-            while changes.changed().await.is_ok() {
-                let _ = DaemonApi::plugins_changed(iface.signal_emitter()).await;
-                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-            }
-        });
-    }
-    tokio::spawn(async move {
-        loop {
-            let event = match events.recv().await {
-                Ok(event) => event,
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(_) => break,
+    Ok(Served {
+        _published: published,
+        _connection: connection,
+    })
+}
+
+/// Qué avisa cada vigilante de cambios.
+#[derive(Clone, Copy)]
+enum Change {
+    Clipboard,
+    Qr,
+    Hotspot,
+    UsbNet,
+    Plugins,
+}
+
+/// Señales de un evento del enlace.
+async fn emit_event(emitter: &SignalEmitter<'_>, event: &LinkEvent) -> zbus::Result<()> {
+    match event {
+        LinkEvent::PairingRequested {
+            device_id,
+            device_name,
+            pin,
+            ..
+        } => DaemonApi::pairing_requested(emitter, device_id, device_name, pin).await,
+        LinkEvent::PairingFinished {
+            device_id,
+            device_name,
+            accepted,
+        } => DaemonApi::pairing_finished(emitter, device_id, device_name, *accepted).await,
+        LinkEvent::PeerConnected { .. }
+        | LinkEvent::PeerDisconnected { .. }
+        | LinkEvent::PeerUnpaired { .. }
+        | LinkEvent::ConfigChanged { .. } => {
+            let peer = match event {
+                LinkEvent::PeerConnected { device_id, .. }
+                | LinkEvent::PeerDisconnected { device_id } => Some(device_id),
+                _ => None,
             };
-            let emitter = iface.signal_emitter();
-            let result = match event {
-                LinkEvent::PairingRequested {
-                    device_id,
-                    device_name,
-                    pin,
-                    ..
-                } => DaemonApi::pairing_requested(emitter, &device_id, &device_name, &pin).await,
-                LinkEvent::PairingFinished {
-                    device_id,
-                    device_name,
-                    accepted,
-                } => DaemonApi::pairing_finished(emitter, &device_id, &device_name, accepted).await,
-                LinkEvent::PeerConnected { .. }
-                | LinkEvent::PeerDisconnected { .. }
-                | LinkEvent::PeerUnpaired { .. }
-                | LinkEvent::ConfigChanged { .. } => {
-                    let peer = match &event {
-                        LinkEvent::PeerConnected { device_id, .. }
-                        | LinkEvent::PeerDisconnected { device_id } => Some(device_id.clone()),
-                        _ => None,
-                    };
-                    let result = DaemonApi::peers_changed(emitter).await;
-                    if let Some(peer) = peer {
-                        let _ = DaemonApi::peer_state_changed(emitter, &peer).await;
-                    }
-                    result
-                }
-                LinkEvent::NotificationPosted { device_id, .. }
-                | LinkEvent::NotificationRemoved { device_id, .. } => {
-                    DaemonApi::phone_notifications_changed(emitter, &device_id).await
-                }
-                LinkEvent::Feature { device_id, feature } => {
-                    use pb::feature::Kind as F;
-                    match feature.kind {
-                        Some(
-                            F::Battery(_)
-                            | F::MediaPlayers(_)
-                            | F::AudioOutputs(_)
-                            | F::RingerMode(_)
-                            | F::CallState(_)
-                            | F::FindPhone(_)
-                            | F::WebcamState(_)
-                            | F::MicState(_),
-                        ) => DaemonApi::peer_state_changed(emitter, &device_id).await,
-                        Some(F::PhotosChanged(_)) => {
-                            DaemonApi::photos_changed(emitter, &device_id).await
-                        }
-                        Some(F::SmsChanged(c)) => {
-                            DaemonApi::sms_changed(emitter, &device_id, &c.thread_id).await
-                        }
-                        _ => Ok(()),
-                    }
+            let result = DaemonApi::peers_changed(emitter).await;
+            if let Some(peer) = peer {
+                let _ = DaemonApi::peer_state_changed(emitter, peer).await;
+            }
+            result
+        }
+        LinkEvent::NotificationPosted { device_id, .. }
+        | LinkEvent::NotificationRemoved { device_id, .. } => {
+            DaemonApi::phone_notifications_changed(emitter, device_id).await
+        }
+        LinkEvent::Feature { device_id, feature } => {
+            use pb::feature::Kind as F;
+            match &feature.kind {
+                Some(
+                    F::Battery(_)
+                    | F::MediaPlayers(_)
+                    | F::AudioOutputs(_)
+                    | F::RingerMode(_)
+                    | F::CallState(_)
+                    | F::FindPhone(_)
+                    | F::WebcamState(_)
+                    | F::MicState(_),
+                ) => DaemonApi::peer_state_changed(emitter, device_id).await,
+                Some(F::PhotosChanged(_)) => DaemonApi::photos_changed(emitter, device_id).await,
+                Some(F::SmsChanged(c)) => {
+                    DaemonApi::sms_changed(emitter, device_id, &c.thread_id).await
                 }
                 _ => Ok(()),
-            };
-            if let Err(err) = result {
-                tracing::debug!(?err, "no se pudo emitir la señal D-Bus");
             }
         }
-    });
-    Ok(connection)
+        _ => Ok(()),
+    }
 }
 
 fn photo_row(p: super::features::PhotoEntry) -> PhotoRow {

@@ -84,7 +84,7 @@ pub async fn snapshot(daemon: DaemonProxy<'static>) -> Result<Snapshot, String> 
 /// Dispositivos Bluetooth ya vinculados en este equipo (dirección, nombre),
 /// candidatos a emparejar el enlace por RFCOMM.
 pub async fn bonded_bluetooth() -> Vec<(String, String)> {
-    async fn list() -> bluer::Result<Vec<(String, String)>> {
+    async fn list() -> kushare_transfer::bt::Result<Vec<(String, String)>> {
         // El adaptador elegido con `kushare bt-adapter` (en daemon.toml).
         let preferred = directories::ProjectDirs::from("", "", "kushare")
             .and_then(|d| std::fs::read_to_string(d.config_dir().join("daemon.toml")).ok())
@@ -92,11 +92,11 @@ pub async fn bonded_bluetooth() -> Vec<(String, String)> {
             .and_then(|t| {
                 t.get("bt_adapter")?
                     .as_str()?
-                    .parse::<bluer::Address>()
+                    .parse::<kushare_transfer::bt::Address>()
                     .ok()
             });
         kushare_transfer::bt::set_preferred_adapter(preferred);
-        let session = bluer::Session::new().await?;
+        let session = kushare_transfer::bt::Session::new().await?;
         let adapter = kushare_transfer::bt::adapter(&session).await?;
         let mut out = Vec::new();
         for address in adapter.device_addresses().await? {

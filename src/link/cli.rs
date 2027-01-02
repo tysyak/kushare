@@ -1409,7 +1409,7 @@ async fn pair(daemon: &DaemonProxy<'_>, device: &str, yes: bool) -> anyhow::Resu
     let target = daemon.pair(device).await?;
     println!("Conectando con {target}… (confirma también en el otro dispositivo)");
     // Por Bluetooth aún no se conoce el device_id: se toma el del primer PIN.
-    let mut id = if target.parse::<bluer::Address>().is_ok() {
+    let mut id = if target.parse::<kushare_transfer::bt::Address>().is_ok() {
         None
     } else {
         Some(target)
@@ -2011,6 +2011,7 @@ async fn rsh(host: &str, command: Vec<String>) -> anyhow::Result<()> {
     // rsync da a su «shell remota» la salida en modo no bloqueante: si este
     // lado escribe más rápido de lo que rsync lee, write() falla con EAGAIN
     // y la copia se corta a medias. Como ssh, se vuelve a modo bloqueante.
+    #[cfg(unix)]
     for fd in [0, 1] {
         // SAFETY: fcntl sobre los descriptores estándar de este proceso.
         unsafe {
@@ -2133,6 +2134,7 @@ async fn screen_session(
     // Si `kushare screen` muere (la GUI lo cierra para cambiar de perfil),
     // el visor se cierra con él.
     // SAFETY: prctl es seguro entre fork y exec.
+    #[cfg(target_os = "linux")]
     unsafe {
         use std::os::unix::process::CommandExt;
         viewer.pre_exec(|| {

@@ -79,11 +79,7 @@ impl Streams {
 
     /// Ruta del socket local para `kushare rsh`.
     pub fn socket_path() -> PathBuf {
-        std::env::var_os("XDG_RUNTIME_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(std::env::temp_dir)
-            .join("kushare")
-            .join("tunnel.sock")
+        super::local_socket::runtime_dir().join("tunnel.sock")
     }
 
     /// Mensaje del peer; `false` si no es de canales.
@@ -513,7 +509,7 @@ impl Streams {
                     view_only,
                 },
             );
-        let (read, write) = stream.into_split();
+        let (read, write) = tokio::io::split(stream);
         let this = self.clone();
         let pump_peer = peer.clone();
         let mut pumping =
@@ -548,29 +544,18 @@ impl Streams {
         self: &Arc<Self>,
         resolve: impl Fn(&str) -> anyhow::Result<String> + Send + Sync + 'static,
     ) -> anyhow::Result<()> {
-        let path = Self::socket_path();
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
-        }
-        let _ = std::fs::remove_file(&path);
-        let listener = tokio::net::UnixListener::bind(&path)?;
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
-        }
+        let listener = super::local_socket::Listener::bind(&Self::socket_path())?;
         let this = self.clone();
         let resolve = Arc::new(resolve);
         tokio::spawn(async move {
             loop {
-                let Ok((sock, _)) = listener.accept().await else {
+                let Ok(sock) = listener.accept().await else {
                     continue;
                 };
                 let this = this.clone();
                 let resolve = resolve.clone();
                 tokio::spawn(async move {
-                    let (read, mut write) = sock.into_split();
+                    let (read, mut write) = tokio::io::split(sock);
                     let mut read = tokio::io::BufReader::new(read);
                     let mut line = String::new();
                     if read.read_line(&mut line).await.is_err() {

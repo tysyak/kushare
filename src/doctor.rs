@@ -271,7 +271,7 @@ pub async fn run_doctor(pcs_only: bool) -> anyhow::Result<()> {
         );
         r.fix("elige uno con `kushare bt-adapter <hciN|MAC|usb>` (o `auto`)");
     }
-    match bluer::Session::new().await {
+    match kushare_transfer::bt::Session::new().await {
         Ok(session) => match kushare_transfer::bt::adapter(&session).await {
             Ok(adapter) => {
                 let address = adapter

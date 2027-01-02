@@ -888,6 +888,7 @@ impl Features {
     }
 
     /// Pide al teléfono que abra la VPN de internet por USB.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub fn send_usb_tether(&self, peer_id: &str, port: u16, token: &[u8]) -> anyhow::Result<()> {
         self.send(
             peer_id,
@@ -898,6 +899,7 @@ impl Features {
         )
     }
 
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub fn send_usb_tether_stop(&self, peer_id: &str) -> anyhow::Result<()> {
         self.send(peer_id, F::UsbTetherStop(pb::UsbTetherStop {}))
     }
@@ -1056,28 +1058,33 @@ pub fn dialable(number: &str) -> String {
 }
 
 /// Crea `dir` (y sus padres) solo legible por el usuario.
+/// (En Windows la carpeta del perfil ya es solo del usuario.)
 fn create_private_dir(dir: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt;
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(dir)
 }
 
 /// Escribe `data` en `path` de forma atómica y solo legible por el usuario.
 pub fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
     if let Some(dir) = path.parent() {
         create_private_dir(dir)?;
     }
     let tmp = path.with_extension("tmp");
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&tmp)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut f = options.open(&tmp)?;
     f.write_all(data)?;
     drop(f);
     std::fs::rename(&tmp, path)

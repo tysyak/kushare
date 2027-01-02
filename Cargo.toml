@@ -43,7 +43,6 @@ name = "kushare"
 path = "src/main.rs"
 
 [dependencies]
-libc = "0.2"
 tokio = { workspace = true, features = ["process", "io-std"] }
 anyhow = { workspace = true }
 tracing = { workspace = true }
@@ -52,15 +51,15 @@ clap = { version = "4", features = ["derive"] }
 kushare-core = { path = "crates/kushare-core" }
 kushare-crypto = { path = "crates/kushare-crypto" }
 kushare-proto = { path = "crates/kushare-proto" }
+# BLE (`ble`) solo existe con BlueZ; RFCOMM (`bluetooth`) tiene en Windows y
+# macOS la misma interfaz, aún sin motor.
 kushare-discovery = { path = "crates/kushare-discovery" }
 kushare-transfer = { path = "crates/kushare-transfer" }
 kushare-tray = { path = "crates/kushare-tray" }
-tray-icon = { version = "0.25.1", default-features = false, features = ["ksni"] }
 rfd = "0.17.2"
 ratatui = "0.30.2"
 crossterm = { version = "0.29.0", features = ["event-stream"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["std", "async-await"] }
-bluer = { version = "0.17.4", features = ["full"] }
 kushare-link = { path = "crates/kushare-link" }
 zbus = { version = "5.19.0", features = ["tokio"] }
 directories = "6"
@@ -70,10 +69,6 @@ kushare-plugin = { path = "crates/kushare-plugin" }
 kushare-i18n = { path = "crates/kushare-i18n" }
 toml = "0.9"
 serde = { workspace = true, features = ["derive"] }
-wl-clipboard-rs = "0.9"
-# Vigilar el portapapeles por eventos (las mismas versiones que usa wl-clipboard-rs).
-wayland-client = "0.31"
-wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 serde_json = "1"
 getrandom = "0.4.3"
 # QR de «Compartir internet» en la terminal (CLI y TUI); la GUI usa el de iced.
@@ -83,8 +78,25 @@ ureq = "3"
 sha2 = "0.10"
 if-addrs = "0.15"
 zune-jpeg = "0.4.21"
-evdev = "0.13"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# Lo que solo existe en Linux: BlueZ, Wayland, uinput y la bandeja por
+# StatusNotifierItem (ksni).
+[target.'cfg(target_os = "linux")'.dependencies]
+tray-icon = { version = "0.25.1", default-features = false, features = ["ksni"] }
+bluer = { version = "0.17.4", features = ["full"] }
+wl-clipboard-rs = "0.9"
+# Vigilar el portapapeles por eventos (las mismas versiones que usa wl-clipboard-rs).
+wayland-client = "0.31"
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 wayland-protocols-misc = { version = "0.3", features = ["client"] }
+evdev = "0.13"
+
+# Windows y macOS: bandeja nativa (Win32 / NSStatusItem).
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+tray-icon = "0.25.1"
 
 [package.metadata.deb]
 maintainer = "Cristian Romero Andrade <mascrit@gmail.com>"

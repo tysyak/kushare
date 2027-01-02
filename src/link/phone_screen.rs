@@ -168,17 +168,12 @@ impl PhoneScreen {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let _ = std::fs::remove_file(&path);
-        let listener = tokio::net::UnixListener::bind(&path)?;
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
-        }
+        let listener = super::local_socket::Listener::bind(&path)?;
         let this = self.clone();
         let resolve = Arc::new(resolve);
         tokio::spawn(async move {
             loop {
-                let Ok((sock, _)) = listener.accept().await else {
+                let Ok(sock) = listener.accept().await else {
                     continue;
                 };
                 let (this, resolve, features) = (this.clone(), resolve.clone(), features.clone());
@@ -194,11 +189,11 @@ impl PhoneScreen {
 
     async fn viewer(
         &self,
-        sock: tokio::net::UnixStream,
+        sock: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + 'static,
         features: &super::features::Features,
         resolve: &(dyn Fn(&str) -> anyhow::Result<String> + Send + Sync),
     ) -> anyhow::Result<()> {
-        let (read, mut write) = sock.into_split();
+        let (read, mut write) = tokio::io::split(sock);
         let mut read = tokio::io::BufReader::new(read);
         let mut line = String::new();
         read.read_line(&mut line).await?;

@@ -13,7 +13,12 @@ use iced::keyboard::{Key, key::Named};
 use iced::widget::{button, column, container, image, mouse_area, responsive, row, text};
 use iced::{Length, Point, Size};
 use std::io::{BufRead, BufReader, Read, Write};
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
+// Sin sockets Unix (Windows): el visor aún no está disponible; el tipo solo
+// sirve para que compile.
+#[cfg(not(unix))]
+type UnixStream = std::net::TcpStream;
 use std::sync::mpsc as std_mpsc;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -84,6 +89,8 @@ pub fn run(peer: String, profile: String) -> iced::Result {
     .window(iced::window::Settings {
         size: Size::new(460.0, 900.0),
         min_size: Some(Size::new(240.0, 320.0)),
+        // app_id de Wayland (solo existe en Linux).
+        #[cfg(target_os = "linux")]
         platform_specific: iced::window::settings::PlatformSpecific {
             application_id: "org.kushare.phone-screen".into(),
             ..Default::default()
@@ -383,6 +390,7 @@ fn spawn_decoder(dec: &str) -> std::io::Result<std::process::Child> {
         .stderr(std::process::Stdio::inherit());
     // Que muera con la ventana.
     // SAFETY: prctl es seguro entre fork y exec.
+    #[cfg(target_os = "linux")]
     unsafe {
         use std::os::unix::process::CommandExt;
         cmd.pre_exec(|| {
@@ -395,6 +403,7 @@ fn spawn_decoder(dec: &str) -> std::io::Result<std::process::Child> {
 
 /// Recibe del daemon, decodifica y manda los fotogramas a la ventana.
 /// Devuelve por qué terminó.
+#[cfg_attr(not(unix), allow(unreachable_code, unused_variables))]
 fn video_thread(
     peer: &str,
     profile: &str,
@@ -407,8 +416,14 @@ fn video_thread(
         .unwrap_or_else(std::env::temp_dir)
         .join("kushare")
         .join("phone-screen.sock");
+    #[cfg(unix)]
     let mut sock = UnixStream::connect(&path)
         .map_err(|e| anyhow::anyhow!("{}: {e}", t("gui.phone_screen.no_daemon")))?;
+    #[cfg(not(unix))]
+    let mut sock: UnixStream = {
+        let _ = (path, peer, profile, input, tx, stop);
+        anyhow::bail!("{}", t("gui.phone_screen.no_daemon"));
+    };
     let request = serde_json::json!({"peer": peer, "profile": profile});
     sock.write_all(format!("{request}\n").as_bytes())?;
     *input.lock().expect("mutex envenenado") = Some(sock.try_clone()?);

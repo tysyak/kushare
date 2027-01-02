@@ -171,8 +171,7 @@ impl App {
                     Some(session) => {
                         // Reabrir con el perfil nuevo (el otro PC no vuelve a
                         // preguntar si acaba de dar permiso).
-                        // SAFETY: señal a un proceso hijo nuestro.
-                        unsafe { libc::kill(session.pid as i32, libc::SIGTERM) };
+                        kushare_core::process::terminate(session.pid);
                         self.open_screen(peer, session.output)
                     }
                     None => Task::none(),

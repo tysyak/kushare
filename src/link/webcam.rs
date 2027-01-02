@@ -10,8 +10,12 @@
 //! pasan los fotogramas I420 por la entrada estándar. La ven las apps que
 //! usan PipeWire o el portal de cámara (Firefox, Chromium, OBS, GNOME).
 
+// La cámara virtual (v4l2loopback) solo existe en Linux.
+#![cfg_attr(not(target_os = "linux"), allow(dead_code))]
+
 use std::fs::File;
 use std::io::Write;
+#[cfg(target_os = "linux")]
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -267,6 +271,13 @@ impl Sink {
 
 /// Formato de salida: el que tenga el dispositivo (DroidCam lo fija) o,
 /// si se puede elegir, 1280×720 YU12.
+/// v4l2loopback solo existe en Linux.
+#[cfg(not(target_os = "linux"))]
+fn negotiate(_file: &File) -> anyhow::Result<PixFormat> {
+    anyhow::bail!("la cámara virtual (v4l2loopback) solo existe en Linux")
+}
+
+#[cfg(target_os = "linux")]
 fn negotiate(file: &File) -> anyhow::Result<PixFormat> {
     let fd = file.as_raw_fd();
     let mut fmt = Format {

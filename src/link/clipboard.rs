@@ -15,7 +15,6 @@
 use kushare_link::LinkManager;
 use kushare_link::pb::{self, feature::Kind as F};
 use serde::{Deserialize, Serialize};
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -26,7 +25,9 @@ const POLL: Duration = Duration::from_secs(1);
 /// Textos más grandes no se comparten (por Bluetooth tardarían mucho).
 const MAX_TEXT: usize = 256 * 1024;
 const HISTORY_MAX: usize = 100;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 const READ_TIMEOUT: Duration = Duration::from_secs(2);
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 const PASSWORD_HINT: &str = "x-kde-passwordManagerHint";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -38,8 +39,11 @@ pub struct Entry {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 enum Backend {
     Wayland,
+    /// arboard: X11 (o XWayland) en Linux, y el portapapeles del sistema en
+    /// Windows y macOS.
     X11,
     None,
 }
@@ -83,7 +87,9 @@ impl Clipboard {
             let _ = std::fs::remove_file(&history_path);
             Vec::new()
         };
-        let backend = if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        let backend = if cfg!(not(target_os = "linux")) {
+            Backend::X11
+        } else if std::env::var_os("WAYLAND_DISPLAY").is_some() {
             Backend::Wayland
         } else if std::env::var_os("DISPLAY").is_some() {
             Backend::X11
@@ -121,6 +127,7 @@ impl Clipboard {
         // Wayland con data-control: por eventos, sin despertar cada segundo
         // (antes se leía el portapapeles entero cada segundo, despertando
         // también a la app dueña). Si no hay data-control, se sondea.
+        #[cfg(target_os = "linux")]
         if self.backend() == Backend::Wayland {
             let result = watch_wayland(|| {
                 let settings = self.settings.get();
@@ -149,6 +156,7 @@ impl Clipboard {
 
     fn read(&self) -> Clip {
         match self.backend() {
+            #[cfg(target_os = "linux")]
             Backend::Wayland => match read_wayland() {
                 Ok(r) => r,
                 Err(WaylandError::Unsupported) => {
@@ -167,6 +175,8 @@ impl Clipboard {
                 }
                 Err(WaylandError::Other) => Clip::Nothing,
             },
+            #[cfg(not(target_os = "linux"))]
+            Backend::Wayland => Clip::Nothing,
             Backend::X11 => match arboard::Clipboard::new().and_then(|mut c| c.get_text()) {
                 Ok(text) if text.len() <= MAX_TEXT => Clip::Text(text),
                 Ok(_) => Clip::Skip,
@@ -234,6 +244,9 @@ impl Clipboard {
 
     fn write_text(&self, text: &str) -> anyhow::Result<()> {
         match self.backend() {
+            #[cfg(not(target_os = "linux"))]
+            Backend::Wayland => {}
+            #[cfg(target_os = "linux")]
             Backend::Wayland => {
                 use wl_clipboard_rs::copy::{MimeType, Options, Source};
                 Options::new().copy(
@@ -270,31 +283,7 @@ impl Clipboard {
         if self.backend() != Backend::Wayland {
             anyhow::bail!("copiar imágenes solo funciona en Wayland por ahora");
         }
-        use wl_clipboard_rs::copy::{MimeSource, MimeType, Options, Source};
-        let data = std::fs::read(path)?;
-        let mime = match path
-            .extension()
-            .map(|e| e.to_string_lossy().to_lowercase())
-            .as_deref()
-        {
-            Some("png") => "image/png",
-            Some("webp") => "image/webp",
-            Some("gif") => "image/gif",
-            Some("heic" | "heif") => "image/heif",
-            _ => "image/jpeg",
-        };
-        let uri = format!("file://{}\r\n", path.display());
-        Options::new().copy_multi(vec![
-            MimeSource {
-                source: Source::Bytes(data.into_boxed_slice()),
-                mime_type: MimeType::Specific(mime.into()),
-            },
-            MimeSource {
-                source: Source::Bytes(uri.into_bytes().into_boxed_slice()),
-                mime_type: MimeType::Specific("text/uri-list".into()),
-            },
-        ])?;
-        Ok(())
+        copy_file_wayland(path)
     }
 
     fn remember(&self, text: &str, source: &str) {
@@ -356,6 +345,41 @@ impl Clipboard {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
+fn copy_file_wayland(_path: &Path) -> anyhow::Result<()> {
+    anyhow::bail!("{}", super::unsupported_msg())
+}
+
+#[cfg(target_os = "linux")]
+fn copy_file_wayland(path: &Path) -> anyhow::Result<()> {
+    use wl_clipboard_rs::copy::{MimeSource, MimeType, Options, Source};
+    let data = std::fs::read(path)?;
+    let mime = match path
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .as_deref()
+    {
+        Some("png") => "image/png",
+        Some("webp") => "image/webp",
+        Some("gif") => "image/gif",
+        Some("heic" | "heif") => "image/heif",
+        _ => "image/jpeg",
+    };
+    let uri = format!("file://{}\r\n", path.display());
+    Options::new().copy_multi(vec![
+        MimeSource {
+            source: Source::Bytes(data.into_boxed_slice()),
+            mime_type: MimeType::Specific(mime.into()),
+        },
+        MimeSource {
+            source: Source::Bytes(uri.into_bytes().into_boxed_slice()),
+            mime_type: MimeType::Specific("text/uri-list".into()),
+        },
+    ])?;
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
 enum WaylandError {
     /// El compositor no implementa data-control.
     Unsupported,
@@ -365,6 +389,7 @@ enum WaylandError {
 /// Espera cambios de la selección con `zwlr_data_control_v1` y llama a
 /// `on_change` en cada uno (también una vez al empezar). Solo vuelve si
 /// falla: el compositor no tiene el protocolo o se cerró la conexión.
+#[cfg(target_os = "linux")]
 fn watch_wayland(mut on_change: impl FnMut()) -> anyhow::Result<()> {
     use wayland_client::globals::{GlobalListContents, registry_queue_init};
     use wayland_client::protocol::{wl_registry, wl_seat};
@@ -467,7 +492,9 @@ fn watch_wayland(mut on_change: impl FnMut()) -> anyhow::Result<()> {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn read_wayland() -> Result<Clip, WaylandError> {
+    use std::io::Read;
     use wl_clipboard_rs::paste::{self, ClipboardType, Error, MimeType, Seat};
     let types = match paste::get_mime_types(ClipboardType::Regular, Seat::Unspecified) {
         Ok(types) => types,

@@ -10,7 +10,7 @@
 //! la GUI. Los perfiles RFCOMM de BlueZ son de todo el sistema, así que las
 //! conexiones entrantes llegan por cualquier adaptador.
 
-use bluer::Address;
+use kushare_transfer::bt::Address;
 use std::path::Path;
 
 /// Un adaptador Bluetooth del PC.
@@ -45,7 +45,7 @@ pub fn apply_from_config() {
 
 /// Los adaptadores Bluetooth del PC (ordenados por nombre).
 pub async fn list() -> Vec<BtAdapter> {
-    let Ok(session) = bluer::Session::new().await else {
+    let Ok(session) = kushare_transfer::bt::Session::new().await else {
         return Vec::new();
     };
     let in_use = match kushare_transfer::bt::adapter(&session).await {

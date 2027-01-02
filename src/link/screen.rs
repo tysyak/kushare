@@ -485,7 +485,7 @@ pub struct Wayvnc {
 
 impl Wayvnc {
     /// Arranca `wayvnc` en un socket Unix propio y espera a que escuche.
-    pub async fn start(req: &VncRequest) -> anyhow::Result<(Self, tokio::net::UnixStream)> {
+    pub async fn start(req: &VncRequest) -> anyhow::Result<(Self, super::local_socket::Stream)> {
         let (output, view_only) = (req.output.as_str(), req.view_only);
         let dir = super::streams::Streams::socket_path()
             .parent()
@@ -518,7 +518,7 @@ impl Wayvnc {
             .context("no se pudo arrancar wayvnc (¿está instalado?)")?;
         let started = tokio::time::Instant::now();
         loop {
-            if let Ok(stream) = tokio::net::UnixStream::connect(&socket).await {
+            if let Ok(stream) = super::local_socket::connect(&socket).await {
                 return Ok((Self { child, socket, ctl }, stream));
             }
             if let Ok(Some(status)) = child.try_wait() {
@@ -592,8 +592,20 @@ impl Drop for Wayvnc {
     }
 }
 
-/// Pantallas de este PC (por `wl_output`).
+/// Pantallas de este PC (por `wl_output`; fuera de Linux, ninguna).
 pub fn outputs() -> anyhow::Result<Vec<Output>> {
+    #[cfg(target_os = "linux")]
+    {
+        wayland_outputs()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Ok(Vec::new())
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn wayland_outputs() -> anyhow::Result<Vec<Output>> {
     use wayland_client::globals::{GlobalListContents, registry_queue_init};
     use wayland_client::protocol::{wl_output, wl_registry};
     use wayland_client::{Connection, Dispatch, QueueHandle, WEnum};

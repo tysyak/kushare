@@ -31,8 +31,11 @@
 //! proceso fallará con ese mismo error hasta que el primero se cierre.
 
 use bluer::agent::{Agent, AgentHandle};
-use bluer::rfcomm::{Profile, ProfileHandle, Stream};
-use bluer::{Address, Session, Uuid};
+use bluer::rfcomm::{Profile, ProfileHandle};
+// Reexportados: el daemon los usa con el mismo nombre en todos los sistemas
+// (ver `bt_other.rs`).
+pub use bluer::rfcomm::Stream;
+pub use bluer::{Address, Error, Result, Session, Uuid};
 use futures_util::StreamExt;
 use kushare_core::TransferEvent;
 use std::collections::HashMap;

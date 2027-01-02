@@ -571,6 +571,8 @@ mod tests {
 
     /// Un plugin de shell: manda una tarjeta, responde a una acción y se cae
     /// a la segunda; el daemon lo vuelve a arrancar.
+    // El plugin de prueba es un script de shell.
+    #[cfg(unix)]
     #[tokio::test]
     async fn plugins_run_answer_and_restart() {
         let root = tempfile::tempdir().unwrap();

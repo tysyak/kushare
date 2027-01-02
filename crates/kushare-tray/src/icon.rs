@@ -162,15 +162,26 @@ pub fn resolve_icon_png_path(icon: &str) -> Option<PathBuf> {
     } else if icon.starts_with('/') {
         PathBuf::from(icon)
     } else {
-        freedesktop_icons::lookup(icon)
-            .with_size(64)
-            .with_cache()
-            .find()?
+        theme_icon(icon)?
     };
     let is_png = path
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("png"));
     (is_png && path.is_file()).then_some(path)
+}
+
+/// Icono del tema de freedesktop (solo existe en Linux).
+#[cfg(target_os = "linux")]
+fn theme_icon(icon: &str) -> Option<PathBuf> {
+    freedesktop_icons::lookup(icon)
+        .with_size(64)
+        .with_cache()
+        .find()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn theme_icon(_icon: &str) -> Option<PathBuf> {
+    None
 }
 
 /// PNG ≤ 64 px a partir de un nombre/ruta de icono.

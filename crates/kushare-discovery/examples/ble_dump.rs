@@ -5,8 +5,10 @@
 //! kushare-discovery --example ble_dump`. No forma parte de la API
 //! pública del crate.
 
+#[cfg(target_os = "linux")]
 use futures_util::StreamExt;
 
+#[cfg(target_os = "linux")]
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let session = bluer::Session::new().await?;
@@ -44,4 +46,9 @@ async fn main() -> anyhow::Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn main() {
+    eprintln!("Este ejemplo usa BlueZ: solo funciona en Linux.");
 }

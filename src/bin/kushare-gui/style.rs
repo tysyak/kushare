@@ -46,13 +46,26 @@ impl ThemeMode {
 }
 
 /// Estilo de diseño de la GUI.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Design {
-    #[default]
     Expressive,
     Linear,
     Adwaita,
     Fluent,
+}
+
+/// El estilo nativo del sistema operativo: Fluent en Windows, Linear en macOS
+/// y Adwaita en Linux (Expressive es el de Android).
+impl Default for Design {
+    fn default() -> Self {
+        if cfg!(target_os = "windows") {
+            Design::Fluent
+        } else if cfg!(target_os = "macos") {
+            Design::Linear
+        } else {
+            Design::Adwaita
+        }
+    }
 }
 
 impl Design {

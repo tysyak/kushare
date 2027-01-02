@@ -30,15 +30,23 @@
 //!
 //! Uso: `cargo run -p kushare-discovery --example android_mimicry_advertise -- "nombre visible"`
 
+#[cfg(target_os = "linux")]
 use bluer::Uuid;
+#[cfg(target_os = "linux")]
 use bluer::adv::Advertisement;
+#[cfg(target_os = "linux")]
 use std::collections::{BTreeMap, BTreeSet};
 
+#[cfg(target_os = "linux")]
 const GOOGLE_NEARBY_SERVICE_UUID: Uuid = Uuid::from_u128(0x0000fef3_0000_1000_8000_00805f9b34fb);
+#[cfg(target_os = "linux")]
 const NAME_FIELD_TYPE: u8 = 0x09;
+#[cfg(target_os = "linux")]
 const PREFIX_LEN: usize = 33;
+#[cfg(target_os = "linux")]
 const SUFFIX_LEN: usize = 71;
 
+#[cfg(target_os = "linux")]
 fn build_payload(name: &str) -> Vec<u8> {
     let name_bytes = name.as_bytes();
     let mut payload = Vec::with_capacity(PREFIX_LEN + 2 + name_bytes.len() + SUFFIX_LEN);
@@ -50,6 +58,7 @@ fn build_payload(name: &str) -> Vec<u8> {
     payload
 }
 
+#[cfg(target_os = "linux")]
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let name = std::env::args()
@@ -82,4 +91,9 @@ async fn main() -> anyhow::Result<()> {
     let _handle = adapter.advertise(advertisement).await?;
     tokio::signal::ctrl_c().await?;
     Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn main() {
+    eprintln!("Este ejemplo usa BlueZ: solo funciona en Linux.");
 }

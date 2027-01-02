@@ -3,18 +3,20 @@
 //! leer sus tramas. Lo usan `kushare rsh` (rsync) y `kushare screen` (VNC).
 
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::io::{ReadHalf, WriteHalf};
+
+use super::local_socket::Stream;
 
 /// Abre un canal `service` hacia `peer`. Vuelve cuando el otro PC lo aceptó.
 pub async fn connect(
     peer: &str,
     service: &str,
     args: Vec<String>,
-) -> anyhow::Result<(BufReader<OwnedReadHalf>, OwnedWriteHalf)> {
-    let sock = tokio::net::UnixStream::connect(super::streams::Streams::socket_path())
+) -> anyhow::Result<(BufReader<ReadHalf<Stream>>, WriteHalf<Stream>)> {
+    let sock = super::local_socket::connect(&super::streams::Streams::socket_path())
         .await
         .map_err(|e| anyhow::anyhow!("el daemon de kushare no está corriendo: {e}"))?;
-    let (read, mut write) = sock.into_split();
+    let (read, mut write) = tokio::io::split(sock);
     let request = super::streams::LocalRequest {
         peer: peer.to_string(),
         service: service.into(),

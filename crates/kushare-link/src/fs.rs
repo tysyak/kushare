@@ -310,6 +310,7 @@ mod tests {
         assert!(normalize("a/../../b").is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn root_lists_and_stays_inside() {
         let base = tempfile::tempdir().unwrap();

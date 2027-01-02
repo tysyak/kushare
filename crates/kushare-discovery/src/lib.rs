@@ -1,4 +1,4 @@
 pub mod mdns;
 
-#[cfg(feature = "ble")]
+#[cfg(all(feature = "ble", target_os = "linux"))]
 pub mod ble;
