@@ -47,7 +47,8 @@ pub enum LinkCommand {
         seconds: u32,
     },
     /// Empareja con un dispositivo visible en la red (id, prefijo del id o
-    /// nombre) o por Bluetooth (dirección MAC de un dispositivo ya vinculado).
+    /// nombre), por su dirección IP:puerto (si la red bloquea mDNS) o por
+    /// Bluetooth (dirección MAC de un dispositivo ya vinculado).
     Pair {
         device: String,
         /// Aceptar el PIN sin preguntar (el otro lado debe confirmarlo igual).
@@ -1408,8 +1409,10 @@ async fn pair(daemon: &DaemonProxy<'_>, device: &str, yes: bool) -> anyhow::Resu
     let mut finished = daemon.receive_pairing_finished().await?;
     let target = daemon.pair(device).await?;
     println!("Conectando con {target}… (confirma también en el otro dispositivo)");
-    // Por Bluetooth aún no se conoce el device_id: se toma el del primer PIN.
-    let mut id = if target.parse::<kushare_transfer::bt::Address>().is_ok() {
+    // Por Bluetooth o IP aún no se conoce el device_id: se toma el del primer PIN.
+    let mut id = if target.parse::<kushare_transfer::bt::Address>().is_ok()
+        || target.parse::<std::net::SocketAddr>().is_ok()
+    {
         None
     } else {
         Some(target)

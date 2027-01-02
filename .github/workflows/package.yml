@@ -1,0 +1,60 @@
+# Binarios de Windows (.zip) y macOS (.app en un .dmg, sin firmar). Los
+# paquetes de Linux se hacen en local (make package-all). Con un tag se
+# adjuntan a su release si ya existe.
+name: Paquetes Windows y macOS
+
+on:
+  push:
+    tags: ["v*"]
+    # TEMPORAL: mientras la rama no esté en main (workflow_dispatch solo
+    # funciona con workflows de la rama por defecto). Quitar al fusionar.
+    branches: [multiplataforma]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --bin kushare --bin kushare-gui --bin kushare-tui
+      - name: .zip
+        shell: pwsh
+        run: |
+          $v = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages | Where-Object name -eq kushare | Select-Object -ExpandProperty version
+          packaging\windows\make-zip.ps1 $v
+      - uses: actions/upload-artifact@v7
+        with:
+          name: kushare-windows
+          path: dist/*.zip
+      - name: Adjuntar a la release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 && gh release upload "$GITHUB_REF_NAME" dist/*.zip --clobber || echo "sin release todavía"
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --bin kushare --bin kushare-gui --bin kushare-tui
+      - name: .app + .dmg
+        run: |
+          v="$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"]=="kushare"))')"
+          packaging/macos/make-app.sh "$v"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: kushare-macos
+          path: dist/*.dmg
+      - name: Adjuntar a la release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 && gh release upload "$GITHUB_REF_NAME" dist/*.dmg --clobber || echo "sin release todavía"

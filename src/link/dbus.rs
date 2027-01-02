@@ -517,10 +517,12 @@ impl DaemonApi {
         self.link.link_addresses()
     }
 
-    /// Devuelve el device_id, o la dirección Bluetooth si se empareja por
-    /// RFCOMM (el device_id se conoce al llegar el PIN).
+    /// Devuelve el device_id, o la dirección (Bluetooth o IP:puerto) si se
+    /// empareja sin haberlo visto (el device_id se conoce al llegar el PIN).
     fn pair(&self, peer: &str) -> fdo::Result<String> {
-        if peer.trim().parse::<kushare_transfer::bt::Address>().is_ok() {
+        if peer.trim().parse::<kushare_transfer::bt::Address>().is_ok()
+            || peer.trim().parse::<std::net::SocketAddr>().is_ok()
+        {
             self.link.pair(peer).map_err(failed)?;
             return Ok(peer.trim().to_string());
         }

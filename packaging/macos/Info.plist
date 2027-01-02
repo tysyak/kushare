@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key>
+	<string>kushare</string>
+	<key>CFBundleDisplayName</key>
+	<string>kushare</string>
+	<key>CFBundleIdentifier</key>
+	<string>org.kushare.Kushare</string>
+	<key>CFBundleExecutable</key>
+	<string>kushare-gui</string>
+	<key>CFBundleIconFile</key>
+	<string>kushare</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>@VERSION@</string>
+	<key>CFBundleVersion</key>
+	<string>@VERSION@</string>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>es</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>es</string>
+		<string>en</string>
+	</array>
+	<key>LSMinimumSystemVersion</key>
+	<string>12.0</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>kushare busca tus dispositivos en la red local y se conecta con ellos.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_kushare-link._tcp</string>
+		<string>_FC9F5ED42C8A._tcp</string>
+	</array>
+</dict>
+</plist>

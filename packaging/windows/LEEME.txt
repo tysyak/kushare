@@ -1,0 +1,25 @@
+kushare para Windows (en pruebas)
+=================================
+
+Abre kushare-gui.exe: arranca el servicio (kushare.exe) si no está corriendo y
+se queda el icono en la bandeja. La primera vez, Windows preguntará si deja a
+kushare usar la red: acepta en redes privadas para que el teléfono y otros PC
+puedan conectarse (puerto 47816/TCP).
+
+Funciona por Wi-Fi: emparejar con PIN, notificaciones, archivos, portapapeles,
+multimedia y carpetas compartidas. Aún no hay Bluetooth.
+
+Si el teléfono no ve el PC (hay redes que bloquean mDNS), empareja desde el PC
+con la dirección del teléfono:  kushare pair 192.168.1.50:47816
+
+Línea de órdenes: kushare.exe --help   ·   Terminal: kushare-tui.exe
+Código y ayuda: https://github.com/tysyak/kushare
+
+--------------------------------------------------------------------------
+
+kushare for Windows (preview)
+
+Open kushare-gui.exe: it starts the service (kushare.exe) if it is not
+running and stays in the tray. The first time, Windows asks whether kushare
+may use the network: allow it on private networks so your phone and other
+PCs can connect (port 47816/TCP). Works over Wi-Fi; no Bluetooth yet.

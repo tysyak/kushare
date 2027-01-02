@@ -155,6 +155,24 @@ fn main() -> anyhow::Result<()> {
     result
 }
 
+/// Windows: si la consola se abrió solo para el daemon (doble clic, inicio
+/// automático), se suelta y la ventana desaparece; desde una terminal sigue
+/// escribiendo en ella.
+#[cfg(windows)]
+fn detach_own_console() {
+    unsafe extern "system" {
+        fn GetConsoleProcessList(list: *mut u32, count: u32) -> u32;
+        fn FreeConsole() -> i32;
+    }
+    let mut list = [0u32; 2];
+    // SAFETY: búfer válido de 2 elementos; devuelve cuántos procesos usan la consola.
+    let users = unsafe { GetConsoleProcessList(list.as_mut_ptr(), list.len() as u32) };
+    if users == 1 {
+        // SAFETY: sin argumentos; solo desengancha este proceso de su consola.
+        unsafe { FreeConsole() };
+    }
+}
+
 /// Windows y macOS: la orden (o el daemon) va en un hilo de 8 MiB; el hilo
 /// principal, si es el daemon, se queda con el bucle de eventos del icono de
 /// bandeja (ver `kushare_tray::tray::run_event_loop`).
@@ -165,6 +183,10 @@ fn run_beside_tray(
     settings: Settings,
 ) -> anyhow::Result<()> {
     let daemon = cli.command.is_none();
+    #[cfg(windows)]
+    if daemon {
+        detach_own_console();
+    }
     let spawn = move || {
         std::thread::Builder::new()
             .name("kushare-main".into())

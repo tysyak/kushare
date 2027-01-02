@@ -6,6 +6,10 @@ Todos los cambios notables de kushare (cliente de escritorio). Formato basado en
 
 ## [Sin publicar]
 
+### Añadido
+- **Windows y macOS** (en pruebas): el daemon, la CLI, la GUI y la TUI compilan y funcionan por Wi-Fi. La API del daemon va por un socket local (tubería con nombre en Windows) en vez de D-Bus; notificaciones nativas con botones y respuesta en Windows. Aún sin Bluetooth ni las funciones propias de Linux (segunda pantalla, webcam virtual, compartir internet…).
+- `kushare pair IP:PUERTO`: emparejar por dirección, sin mDNS (redes que lo bloquean, VPN).
+
 ### Cambiado
 - El estilo predeterminado es el del sistema operativo: *Adwaita* en Linux (antes Expressive), *Fluent* en Windows y *Linear* en macOS. Quien ya lo eligió en la bienvenida lo conserva.
 

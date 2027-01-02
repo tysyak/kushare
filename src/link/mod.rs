@@ -495,6 +495,11 @@ impl LinkHandle {
         if let Ok(address) = reference.trim().parse::<kushare_transfer::bt::Address>() {
             return self.pair_bluetooth(address);
         }
+        // «IP:puerto»: sin pasar por mDNS (redes que lo bloquean, VPN…).
+        if let Ok(addr) = reference.trim().parse::<SocketAddr>() {
+            self.pair_tcp(addr, addr.to_string());
+            return Ok(());
+        }
         let id = self.resolve(reference)?;
         let sighting = self
             .discovered
@@ -503,25 +508,26 @@ impl LinkHandle {
             .get(&id)
             .cloned()
             .ok_or_else(|| anyhow::anyhow!("{id} no está visible en la red ahora mismo"))?;
+        self.pair_tcp(sighting.addr, sighting.device_name);
+        Ok(())
+    }
+
+    fn pair_tcp(&self, addr: SocketAddr, label: String) {
         let manager = self.manager.clone();
         tokio::spawn(async move {
             let result = async {
-                let stream =
-                    tokio::time::timeout(TCP_DIAL_TIMEOUT, TcpStream::connect(sighting.addr))
-                        .await
-                        .map_err(|_| {
-                            anyhow::anyhow!("tiempo agotado conectando a {}", sighting.addr)
-                        })??;
+                let stream = tokio::time::timeout(TCP_DIAL_TIMEOUT, TcpStream::connect(addr))
+                    .await
+                    .map_err(|_| anyhow::anyhow!("tiempo agotado conectando a {addr}"))??;
                 manager
-                    .connect(stream, Transport::Tcp(sighting.addr), ConnectIntent::Pair)
+                    .connect(stream, Transport::Tcp(addr), ConnectIntent::Pair)
                     .await
             }
             .await;
             if let Err(err) = result {
-                tracing::warn!(?err, peer = %sighting.device_name, "emparejado fallido");
+                tracing::warn!(?err, peer = %label, "emparejado fallido");
             }
         });
-        Ok(())
     }
 }
 

@@ -252,21 +252,29 @@ pub async fn doctor(pcs: bool) -> String {
 
 /// El binario `kushare` junto a este o, si no, el del PATH.
 fn kushare_binary() -> std::path::PathBuf {
+    let name = format!("kushare{}", std::env::consts::EXE_SUFFIX);
     std::env::current_exe()
         .ok()
-        .and_then(|exe| exe.parent().map(|dir| dir.join("kushare")))
+        .and_then(|exe| exe.parent().map(|dir| dir.join(&name)))
         .filter(|path| path.is_file())
-        .unwrap_or_else(|| "kushare".into())
+        .unwrap_or_else(|| name.into())
 }
 
 /// Arranca el daemon (`kushare`) en segundo plano: el binario junto a este
 /// o, si no, el del PATH.
 pub fn start_daemon() -> Result<(), String> {
-    std::process::Command::new(kushare_binary())
-        .stdin(std::process::Stdio::null())
+    let mut cmd = std::process::Command::new(kushare_binary());
+    cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // Con una consola oculta: ni ventana suya ni de lo que lance.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd.spawn()
         .map(|_| ())
         .map_err(|e| format!("no se pudo arrancar el daemon: {e}"))
 }

@@ -100,8 +100,11 @@ Busca dispositivos kushare en la red (15 s por defecto). No hay escaneo
 continuo, para ahorrar batería.
 .TP
 .BR pair " [" \-\-yes "] " \fIDISPOSITIVO\fR
-Empareja con un dispositivo visible en la red (id, prefijo o nombre) o por
-Bluetooth (MAC de un dispositivo ya vinculado). Los dos lados muestran el mismo
+Empareja con un dispositivo visible en la red (id, prefijo o nombre), por su
+dirección
+.RI ( IP : PUERTO ,
+si la red bloquea mDNS) o por Bluetooth (MAC de un dispositivo ya vinculado).
+Los dos lados muestran el mismo
 PIN;
 .B \-\-yes
 lo acepta aquí sin preguntar.

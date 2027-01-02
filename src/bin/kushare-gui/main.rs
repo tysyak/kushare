@@ -4,6 +4,8 @@
 //! ajustes de tema (Sistema, Claro, Oscuro, OLED; estilos Expressive,
 //! Linear, Adwaita y Fluent; color de acento). No hace red por su cuenta:
 //! controla al daemon `kushare` por D-Bus.
+// Windows (release): sin ventana de consola detrás de la GUI.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod accent;
 mod anim;
@@ -289,6 +291,9 @@ struct App {
     screen: Screen,
     daemon: Option<DaemonProxy<'static>>,
     state: DaemonState,
+    /// Ya se intentó arrancar el daemon al no encontrarlo (Windows/macOS,
+    /// donde no hay servicio de systemd que lo lance).
+    auto_started: bool,
     snapshot: Snapshot,
     bonded_bt: Vec<(String, String)>,
     pairing: Option<Pairing>,
@@ -546,6 +551,7 @@ impl App {
             },
             daemon: None,
             state: DaemonState::Connecting,
+            auto_started: false,
             snapshot: Snapshot::default(),
             bonded_bt: Vec::new(),
             pairing: None,
@@ -830,6 +836,12 @@ impl App {
                 self.pairing = None;
                 for p in &mut self.snapshot.peers {
                     p.connected = false;
+                }
+                // Fuera de Linux nadie lanza el daemon: la primera vez que
+                // falta, lo arranca la ventana (el bucle vuelve a conectar).
+                if cfg!(not(target_os = "linux")) && !self.auto_started {
+                    self.auto_started = true;
+                    return Task::done(Message::StartDaemon);
                 }
                 Task::none()
             }

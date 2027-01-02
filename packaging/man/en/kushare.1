@@ -98,8 +98,11 @@ Look for kushare devices on the network (15 s by default). There is no
 continuous scanning, to save battery.
 .TP
 .BR pair " [" \-\-yes "] " \fIDEVICE\fR
-Pair with a device visible on the network (id, prefix or name) or over
-Bluetooth (MAC of an already bonded device). Both sides show the same PIN;
+Pair with a device visible on the network (id, prefix or name), by its
+address
+.RI ( IP : PORT ,
+when the network blocks mDNS) or over Bluetooth (MAC of an already bonded
+device). Both sides show the same PIN;
 .B \-\-yes
 accepts it here without asking.
 .TP
